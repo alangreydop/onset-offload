@@ -1,5 +1,7 @@
 # Contributing
 
+Issues and pull requests are welcome in English or Spanish. Puedes escribir en español.
+
 ## Send a card layout
 
 You do not need to write code. Open an issue with the camera model, the recording format, and the list of files on the card:

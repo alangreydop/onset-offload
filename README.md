@@ -1,5 +1,7 @@
 ![Onset Offload: know the copy is good before you format the card](docs/images/hero.png)
 
+**English** · [Español](README.es.md)
+
 # Onset Offload
 
 **Onset Offload is made for audiovisual professionals.** It exists to make the DIT's job better, on productions of any size, so that everyone on set can hand over a card safely and with peace of mind.
