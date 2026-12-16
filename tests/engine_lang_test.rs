@@ -16,7 +16,7 @@ fn run_report_on_missing_source(lang: Option<&str>) -> String {
         "report",
         "generate",
         "--source",
-        "/nonexistent_vrqc_lang_probe",
+        "/nonexistent_onset_lang_probe",
         "--shootday",
         "20260705_EP101_Day01_MU",
         "--camera",
