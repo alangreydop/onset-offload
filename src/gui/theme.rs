@@ -253,7 +253,7 @@ pub(crate) fn configure_style(ctx: &egui::Context) {
     style.visuals.extreme_bg_color = BG_0();
     style.visuals.hyperlink_color = ACCENT();
     style.visuals.selection.bg_fill = ACCENT();
-    style.visuals.selection.stroke = Stroke::new(1.0, ACCENT());
+    style.visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT());
     // Disabled controls must remain identifiable in a field UI without
     // looking active. egui's 0.5 default made the primary ingest action
     // almost disappear against the dark surface at the 1024px minimum.
@@ -261,19 +261,19 @@ pub(crate) fn configure_style(ctx: &egui::Context) {
     style.visuals.widgets.noninteractive.bg_fill = SURFACE_1();
     style.visuals.widgets.noninteractive.weak_bg_fill = SURFACE_2();
     style.visuals.widgets.noninteractive.bg_stroke = hairline_stroke();
-    style.visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT());
+    style.visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT());
     style.visuals.widgets.inactive.bg_fill = SURFACE_2();
     style.visuals.widgets.inactive.weak_bg_fill = SURFACE_2();
     style.visuals.widgets.inactive.bg_stroke = hairline_stroke();
-    style.visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, TEXT_SOFT());
+    style.visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_SOFT());
     style.visuals.widgets.hovered.bg_fill = SURFACE_3();
     style.visuals.widgets.hovered.weak_bg_fill = SURFACE_3();
-    style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, soft_accent());
-    style.visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, TEXT());
+    style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, soft_accent());
+    style.visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, TEXT());
     style.visuals.widgets.active.bg_fill = SURFACE_3();
     style.visuals.widgets.active.weak_bg_fill = SURFACE_3();
-    style.visuals.widgets.active.bg_stroke = Stroke::new(1.0, ACCENT());
-    style.visuals.widgets.active.fg_stroke = Stroke::new(1.0, TEXT());
+    style.visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT());
+    style.visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, TEXT());
     for visuals in [
         &mut style.visuals.widgets.noninteractive,
         &mut style.visuals.widgets.inactive,
@@ -314,7 +314,7 @@ pub(crate) fn hairline_color() -> Color32 {
 }
 
 pub(crate) fn hairline_stroke() -> Stroke {
-    Stroke::new(1.0, hairline_color())
+    Stroke::new(1.0_f32, hairline_color())
 }
 
 pub(crate) fn soft_accent() -> Color32 {
@@ -345,7 +345,7 @@ pub(crate) fn hairline(ui: &mut egui::Ui) {
 pub(crate) fn draw_check_circle(painter: &egui::Painter, rect: egui::Rect, color: Color32) {
     let c = rect.center();
     let radius = (rect.width().min(rect.height()) / 2.0) - 1.0;
-    let stroke = Stroke::new(2.0, color);
+    let stroke = Stroke::new(2.0_f32, color);
     painter.circle_stroke(c, radius, stroke);
     painter.add(egui::Shape::line(
         vec![
@@ -363,7 +363,7 @@ pub(crate) fn draw_check_circle(painter: &egui::Painter, rect: egui::Rect, color
 /// "flechas muy pequeñas"). Always MUTED() regardless of hover/open state:
 /// the spec wants a quiet, fixed indicator, not a focus ring.
 pub(crate) fn draw_dual_chevron(painter: &egui::Painter, rect: egui::Rect) {
-    let stroke = Stroke::new(1.5, MUTED());
+    let stroke = Stroke::new(1.5_f32, MUTED());
     let cx = rect.center().x;
     let half_w = rect.width() * 0.32;
     let top_y = rect.top() + rect.height() * 0.30;

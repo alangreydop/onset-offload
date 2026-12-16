@@ -270,7 +270,7 @@ fn column_resize_handle(ui: &mut egui::Ui, id: &str, height: f32, width: f32) ->
             egui::pos2(rect.center().x, rect.top() + 8.0),
             egui::pos2(rect.center().x, rect.bottom() - 8.0),
         ],
-        Stroke::new(if response.hovered() { 2.0 } else { 1.0 }, color),
+        Stroke::new(if response.hovered() { 2.0 } else { 1.0_f32 }, color),
     );
     response.drag_delta().x
 }
@@ -324,7 +324,7 @@ impl eframe::App for NativeApp {
                     if sticky_hero {
                         egui::Frame::new()
                             .fill(SURFACE_1())
-                            .stroke(Stroke::new(1.0, tint(MUTED(), 52)))
+                            .stroke(Stroke::new(1.0_f32, tint(MUTED(), 52)))
                             .inner_margin(egui::Margin::symmetric(20, 8))
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
@@ -614,7 +614,7 @@ impl NativeApp {
                             .show(ui.ctx(), |ui| {
                                 egui::Frame::new()
                                     .fill(SURFACE_3())
-                                    .stroke(Stroke::new(1.5, ACCENT()))
+                                    .stroke(Stroke::new(1.5_f32, ACCENT()))
                                     .corner_radius(egui::CornerRadius::same(10))
                                     .inner_margin(egui::Margin::symmetric(12, 8))
                                     .show(ui, |ui| {
@@ -781,11 +781,11 @@ impl NativeApp {
         let painter = ui.painter_at(rect);
         painter.add(egui::Shape::line(
             vec![start, end],
-            Stroke::new(3.0, tint(MUTED(), 80)),
+            Stroke::new(3.0_f32, tint(MUTED(), 80)),
         ));
         painter.add(egui::Shape::line(
             vec![start, progress_end],
-            Stroke::new(3.0, ACCENT()),
+            Stroke::new(3.0_f32, ACCENT()),
         ));
         painter.circle_filled(start, 4.5, route_endpoint_color(&board.source));
         let destination_color = if board.is_ready() {
@@ -2086,7 +2086,7 @@ impl NativeApp {
                 ui.add_space(6.0);
                 egui::Frame::new()
                     .fill(tint(WARN(), 20))
-                    .stroke(Stroke::new(1.0, tint(WARN(), 70)))
+                    .stroke(Stroke::new(1.0_f32, tint(WARN(), 70)))
                     .corner_radius(egui::CornerRadius::same(9))
                     .inner_margin(egui::Margin::symmetric(10, 7))
                     .show(ui, |ui| {
@@ -2272,7 +2272,7 @@ impl NativeApp {
                 if let Some(hint) = actionable_log_hint(&self.log) {
                     egui::Frame::new()
                         .fill(tint(ACCENT(), 18))
-                        .stroke(Stroke::new(1.0, tint(ACCENT(), 55)))
+                        .stroke(Stroke::new(1.0_f32, tint(ACCENT(), 55)))
                         .corner_radius(egui::CornerRadius::same(8))
                         .inner_margin(egui::Margin::symmetric(10, 8))
                         .show(ui, |ui| {

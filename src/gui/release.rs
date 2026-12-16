@@ -153,7 +153,7 @@ impl NativeApp {
         };
         egui::Frame::new()
             .fill(tint(color, 20))
-            .stroke(Stroke::new(1.0, tint(color, 51)))
+            .stroke(Stroke::new(1.0_f32, tint(color, 51)))
             .inner_margin(egui::Margin::symmetric(20, 8))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());

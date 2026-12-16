@@ -83,7 +83,7 @@ pub(crate) fn bytes_capacity_label(card: &crate::gui_model::DiskCardState) -> St
 fn paint_dashed_target(painter: &egui::Painter, rect: egui::Rect, color: Color32) {
     let dash = 9.0;
     let gap = 7.0;
-    let stroke = Stroke::new(1.0, color);
+    let stroke = Stroke::new(1.0_f32, color);
     let mut x = rect.left() + 14.0;
     while x < rect.right() - 14.0 {
         let end = (x + dash).min(rect.right() - 14.0);
@@ -156,7 +156,7 @@ pub(crate) fn disk_card(
                 SURFACE_2()
             };
             let stroke = if selected {
-                Stroke::new(1.5, ACCENT())
+                Stroke::new(1.5_f32, ACCENT())
             } else {
                 hairline_stroke()
             };
@@ -325,14 +325,18 @@ pub(crate) fn assignment_slot(
 ) -> egui::Response {
     let color = ACCENT();
     let (fill, stroke, text_color) = match visual {
-        SlotVisualState::Valid => (tint(color, 48), Stroke::new(2.0, color), TEXT()),
-        SlotVisualState::Warning => (tint(WARN(), 28), Stroke::new(1.5, WARN()), TEXT()),
-        SlotVisualState::Invalid => (tint(FAIL(), 34), Stroke::new(2.0, FAIL()), FAIL()),
-        SlotVisualState::Assigned => (tint(color, 24), Stroke::new(1.0, tint(color, 128)), TEXT()),
+        SlotVisualState::Valid => (tint(color, 48), Stroke::new(2.0_f32, color), TEXT()),
+        SlotVisualState::Warning => (tint(WARN(), 28), Stroke::new(1.5_f32, WARN()), TEXT()),
+        SlotVisualState::Invalid => (tint(FAIL(), 34), Stroke::new(2.0_f32, FAIL()), FAIL()),
+        SlotVisualState::Assigned => (
+            tint(color, 24),
+            Stroke::new(1.0_f32, tint(color, 128)),
+            TEXT(),
+        ),
         SlotVisualState::Locked => (SURFACE_2(), hairline_stroke(), MUTED()),
         SlotVisualState::Empty => (
             SURFACE_2(),
-            Stroke::new(1.0, tint(MUTED(), 110)),
+            Stroke::new(1.0_f32, tint(MUTED(), 110)),
             TEXT_SOFT(),
         ),
     };
@@ -464,7 +468,7 @@ pub(crate) fn assignment_slot(
 pub(crate) fn status_icon_chip(ui: &mut egui::Ui, icon: AppIcon, label: &str, color: Color32) {
     egui::Frame::new()
         .fill(tint(color, 24))
-        .stroke(Stroke::new(1.0, tint(color, 70)))
+        .stroke(Stroke::new(1.0_f32, tint(color, 70)))
         .corner_radius(egui::CornerRadius::same(12))
         .inner_margin(egui::Margin::symmetric(9, 5))
         .show(ui, |ui| {
@@ -860,7 +864,7 @@ pub(crate) fn hero_button(label: &str, tone: ButtonTone) -> egui::Button<'static
         ButtonTone::Danger => (FAIL(), Stroke::NONE, ACCENT_INK),
         ButtonTone::Ghost => (
             tint(ACCENT(), 34),
-            Stroke::new(1.0, tint(ACCENT(), 85)),
+            Stroke::new(1.0_f32, tint(ACCENT(), 85)),
             ACCENT(),
         ),
         _ => (SURFACE_2(), hairline_stroke(), TEXT_SOFT()),
