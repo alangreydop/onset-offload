@@ -1,0 +1,53 @@
+[package]
+name = "onset_offload"
+version = "0.1.0"
+edition = "2021"
+description = "Verified camera-card offload, reports and proxies for film sets"
+license = "Apache-2.0"
+repository = "https://github.com/alangreydop/onset-offload"
+publish = false
+
+[[bin]]
+name = "onset-offload"
+path = "src/main.rs"
+
+[features]
+default = ["cloud"]
+# `cloud` adds the in-app download of whisper models (TLS needs a C toolchain).
+cloud = ["dep:ureq"]
+# `gui` adds the Rust-native egui desktop window. Off by default so the engine,
+# the test suite and the Windows build stay lean; the macOS app is built with
+# --features gui.
+gui = ["dep:eframe", "dep:rfd", "dep:egui_extras"]
+
+# Every external crate needs a reason.
+[dependencies]
+clap = { version = "4", features = ["derive"] }          # CLI
+serde = { version = "1", features = ["derive"] }         # JSON contracts
+serde_json = "1"
+chrono = "0.4"                                            # ISO timestamps
+md-5 = "0.11"                                             # MD5 (ASC MHL); its state can be saved to resume a copy
+sha1 = "0.11"                                             # SHA-1, same reason
+xxhash-rust = { version = "0.8", features = ["xxh64"] }   # XXH64, the primary ASC MHL hash
+sha2 = "0.11"                                             # offload internal sha256
+csv = "1"                                                 # manifests / sync sources / resolve metadata
+roxmltree = "0.20"                                        # read ASC MHL + Sony sidecar XML
+unicode-normalization = "0.1"                             # safe file names
+percent-encoding = "2"                                    # file:// URIs and img src quoting
+printpdf = { version = "0.6", features = ["embedded_images"] }  # native PDF report with clip thumbnails, no browser needed
+base64 = "0.22"                                          # macOS bookmark blobs stored as JSON
+hostname = "0.4"                                          # ASC MHL creatorinfo hostname
+libc = "0.2"                                              # access(2) W_OK: detect read-only mounts (dirty exFAT)
+ureq = { version = "2", optional = true }                # HTTPS download of whisper models
+eframe = { version = "0.34.3", optional = true }         # desktop window
+rfd = { version = "0.15", optional = true }              # native folder picker and confirm dialogs
+egui_extras = { version = "0.34", optional = true, default-features = false, features = ["image", "file", "svg"] }  # local JPG thumbnails and SVG icons
+
+# macOS security-scoped bookmarks: a sandboxed build can only reach volumes
+# the operator picked.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSURL", "NSData", "NSString", "NSError", "NSArray"] }
+
+[dev-dependencies]
+tempfile = "3"                                            # temporary folders in tests

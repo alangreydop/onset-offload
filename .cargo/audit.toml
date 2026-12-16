@@ -1,0 +1,14 @@
+# Every ignored advisory needs a reason. Anything not listed fails the audit.
+
+[advisories]
+ignore = [
+    # lopdf 0.31 via printpdf 0.6: stack overflow when parsing nested PDFs.
+    # We only write PDFs, never parse them. Goes away with printpdf >= 0.10.
+    "RUSTSEC-2026-0187",
+    # quick-xml 0.39 via winit's Linux accessibility bus. It only sees XML from
+    # the user's own session services.
+    "RUSTSEC-2026-0195",
+    "RUSTSEC-2026-0194",
+    # ttf-parser is unmaintained. It only reads bundled or system fonts.
+    "RUSTSEC-2026-0192",
+]

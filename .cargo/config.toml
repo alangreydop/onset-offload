@@ -1,0 +1,4 @@
+# Keeps tests and `cargo run` away from the real app data of whoever runs them.
+# An ONSET_DATA_DIR that is already set still wins.
+[env]
+ONSET_DATA_DIR = { value = "target/app-data", relative = true }

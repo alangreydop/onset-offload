@@ -1,0 +1,17 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable && rustup component add clippy rustfmt
+      - run: brew install ffmpeg
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets --features gui -- -D warnings
+      - run: cargo test --locked --features gui

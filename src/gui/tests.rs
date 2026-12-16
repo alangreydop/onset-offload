@@ -1,0 +1,650 @@
+//! Headless layout tests for the gui module: real egui layout at a
+//! fixed width (no window), plus the systemic anti-tofu glyph check.
+//! Lives as gui::tests (child module), so it sees pub(crate) items
+//! and the parent's imports via `use super::*`.
+
+use super::*;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+/// Render `render` inside a headless egui frame whose panel is exactly
+/// `width` wide, and return the rects the closure collected. Real egui
+/// layout runs (default fonts ship with the crate), so widget geometry is
+/// the same math the app uses — no window needed.
+fn layout_at_width<F>(width: f32, mut render: F) -> Vec<egui::Rect>
+where
+    F: FnMut(&mut egui::Ui, &Rc<RefCell<Vec<egui::Rect>>>),
+{
+    let ctx = egui::Context::default();
+    // Design v2: widgets now select real weight faces (`sf_text`, family
+    // names like "SF Pro Text Semibold") instead of `.strong()`. A bare
+    // `Context::default()` never registers those names, and epaint PANICS
+    // on an unbound `FontFamily::Name` — install the same definitions
+    // `run_app` does so this harness measures the real font stack.
+    ctx.set_fonts(fonts::definitions());
+    let rects: Rc<RefCell<Vec<egui::Rect>>> = Rc::new(RefCell::new(Vec::new()));
+    let sink = rects.clone();
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(width, 2000.0),
+        )),
+        ..Default::default()
+    };
+    // `run_ui` hands back a full-screen `Ui` directly; bounding it to
+    // `width` makes the panel content width EXACTLY the wrap boundary the
+    // app relies on, with no hidden frame padding.
+    let _ = ctx.run_ui(input, |ui| {
+        ui.set_max_width(width);
+        render(ui, &sink);
+    });
+    rects.take()
+}
+
+/// HIG-layout pass (2026-07-06, agreed against the Consola spec): body()
+/// hands each column an explicit viewport, reserving the spec's top gap
+/// and bottom margin (padding "clamp(12-16) ... clamp(16-24)") — before
+/// this, the height was captured BEFORE the top gap was spent (a 14px
+/// overflow at the window's bottom edge) and the bottom margin was 0.
+#[test]
+fn column_viewport_reserves_body_margins() {
+    assert_eq!(
+        panels::column_viewport(900.0),
+        900.0 - panels::BODY_TOP_GAP - panels::BODY_BOTTOM_MARGIN
+    );
+    // A degenerate window never yields a negative viewport.
+    assert_eq!(panels::column_viewport(10.0), 0.0);
+}
+
+#[test]
+fn compact_height_keeps_the_ingest_action_in_a_sticky_footer() {
+    assert_eq!(panels::STICKY_HERO_HEIGHT, 96.0);
+    assert!(panels::sticky_hero_for_height(700.0));
+    assert!(panels::sticky_hero_for_height(720.0));
+    assert!(!panels::sticky_hero_for_height(721.0));
+    assert!(!panels::sticky_hero_for_height(900.0));
+}
+
+/// The Consola spec marks the engine log `flex-grow`: it absorbs whatever
+/// the Operación column has left (instead of dead black canvas), while the
+/// collapsed "Edición avanzada" header keeps its reserved slot at the
+/// bottom. Growth is suppressed when the editor is expanded (the column
+/// scrolls then) and in stacked/flow mode (no viewport).
+#[test]
+fn log_fill_height_grows_only_with_editor_collapsed() {
+    assert_eq!(panels::log_fill_height(800.0, 300.0, true), 0.0);
+    assert_eq!(panels::log_fill_height(0.0, 300.0, false), 0.0);
+    assert_eq!(
+        panels::log_fill_height(800.0, 300.0, false),
+        800.0 - 300.0 - panels::EDITOR_COLLAPSED_RESERVE
+    );
+    // A cramped viewport never goes negative — the log keeps its floor.
+    assert_eq!(panels::log_fill_height(300.0, 290.0, false), 0.0);
+}
+
+/// The 5 built-in preset labels are the real overflow case: on a
+/// narrow journal column they must wrap to more rows and NEVER spill past
+/// the panel's right edge. Before the fix (`chip_response` label wrapped
+/// instead of extending) the last chips overflowed the panel; this is the
+/// functional guard against that regression.
+#[test]
+fn preset_chips_wrap_within_panel_and_never_overflow() {
+    // Journal column degrades to ~300–340px (see the col3 clamp); use the
+    // tight end so the 5 chips cannot all sit on one row.
+    let width = 300.0;
+    let labels = [
+        "Cámara principal",
+        "Dron",
+        "Cámara secundaria (B-cam)",
+        "Sonido",
+        "Base",
+    ];
+    let rects = layout_at_width(width, |ui, sink| {
+        let row_width = ui.available_width();
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+            for (i, label) in labels.iter().enumerate() {
+                let r = chip_response(ui, ("preset_test", i), label, i == 0, row_width).rect;
+                sink.borrow_mut().push(r);
+            }
+        });
+    });
+    assert_eq!(rects.len(), labels.len());
+    for (r, label) in rects.iter().zip(labels) {
+        assert!(
+            r.right() <= width + 0.5,
+            "chip '{label}' overflows the panel: right={} > width={width}",
+            r.right()
+        );
+    }
+    // Genuine wrap: the 5 chips cannot fit on one 300px row, so they must
+    // land on at least two distinct rows.
+    let rows: std::collections::BTreeSet<i32> =
+        rects.iter().map(|r| r.top().round() as i32).collect();
+    assert!(
+        rows.len() >= 2,
+        "preset chips did not wrap: all on one row ({rows:?})"
+    );
+}
+
+/// Mirrors `project_summary_grid`'s real structure (2-column Grid, 4
+/// chips) at the tight end of the Jornada column's width range — the
+/// setup that turned "PROYECTO" into "PROYE/CTO" and "Mountain Road"
+/// into three stacked lines. The wrapping label reported its own
+/// wrapped (small) size back into the Grid's column-width negotiation,
+/// which shrank the column further each pass — the same self-reinforcing
+/// collapse `chip_response` had before its `Extend`/`Truncate` fix.
+#[test]
+fn summary_chip_stays_single_line_inside_the_summary_grid() {
+    let width = 300.0;
+    let rects = layout_at_width(width, |ui, sink| {
+        egui::Grid::new("summary_chip_test_grid")
+            .num_columns(2)
+            .spacing([24.0, 8.0])
+            .show(ui, |ui| {
+                for (label, value) in [
+                    ("PROYECTO", "Mountain Road"),
+                    ("ROLLO", "B_CAM_A002"),
+                    ("CÁMARA", "D_CAM"),
+                    ("DIT", "Luis"),
+                ] {
+                    let r = ui
+                        .scope(|ui| summary_chip(ui, label, value.to_string()))
+                        .response
+                        .rect;
+                    sink.borrow_mut().push(r);
+                    if label == "ROLLO" || label == "DIT" {
+                        ui.end_row();
+                    }
+                }
+            });
+    });
+    for rect in &rects {
+        assert!(
+            rect.height() <= 40.0,
+            "summary chip wrapped onto extra lines: height={} at width={width}",
+            rect.height()
+        );
+    }
+}
+
+/// The 3-column shell zeroes `item_spacing.x` (see the column layout in
+/// `render_main`) and every child Ui inherits it — so the free-space
+/// label/value of the plan panel rendered glued: "Libre0 GB". The gap
+/// must live INSIDE `metric_pair`, immune to whatever spacing the
+/// context inherited. Measured against the glued baseline for a real
+/// verdict, not a source pin.
+#[test]
+fn metric_pair_keeps_its_gap_under_zeroed_item_spacing() {
+    let rects = layout_at_width(400.0, |ui, sink| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let glued = ui
+            .scope(|ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Libre").size(11.0).color(MUTED()));
+                    ui.label(
+                        RichText::new("3500.5 GB")
+                            .size(11.0)
+                            .strong()
+                            .color(TEXT_SOFT()),
+                    );
+                });
+            })
+            .response
+            .rect;
+        let paired = ui
+            .scope(|ui| {
+                ui.horizontal(|ui| metric_pair(ui, "Libre", "3500.5 GB"));
+            })
+            .response
+            .rect;
+        sink.borrow_mut().push(glued);
+        sink.borrow_mut().push(paired);
+    });
+    assert!(
+        rects[1].width() >= rects[0].width() + 4.0,
+        "metric_pair lost its internal gap: paired={} vs glued={}",
+        rects[1].width(),
+        rects[0].width()
+    );
+}
+
+#[test]
+fn common_engine_failures_offer_an_actionable_next_step() {
+    assert_eq!(
+        panels::actionable_log_hint("doctor failed:\nffprobe: missing\nffmpeg: missing"),
+        Some(tr("solution.helpers_missing"))
+    );
+    assert_eq!(
+        panels::actionable_log_hint("ERROR: not enough space on destination"),
+        Some(tr("solution.no_space"))
+    );
+    assert_eq!(
+        panels::actionable_log_hint("destination is read-only"),
+        Some(tr("solution.read_only"))
+    );
+}
+
+#[test]
+fn professional_route_terminology_is_explicit() {
+    assert_eq!(tr("role.source"), "Medio original");
+    assert_eq!(tr("role.primary"), "Copia principal");
+    assert_eq!(tr("role.backup"), "Copia de seguridad");
+    assert_eq!(tr("gate.locked_pill"), "Tarjeta protegida");
+    assert_eq!(tr("board.needs_attention"), "Corrige los avisos de la ruta");
+    assert_eq!(
+        tr("hero.resolve_route_issues"),
+        "Revisa los medios marcados y vuelve a validar"
+    );
+    assert_eq!(
+        tr("board.error.identity_help"),
+        "No se pudo identificar el dispositivo. Reconéctalo o vuelve a seleccionarlo."
+    );
+}
+
+/// The plan panel's stat row ("Shootday / Roll resuelto / Tamaño fuente")
+/// at a 1024px window: the Operación column squeezes the horizontal row
+/// and the last stat used to wrap letter-by-letter into a vertical strip
+/// ("T\na\nm\na\nñ\no…") — unreadable exactly when the operator is
+/// checking the plan. Same self-reinforcing wrap `summary_chip` had.
+#[test]
+fn plan_stats_never_wrap_letter_by_letter_in_a_narrow_operation_column() {
+    let width = 360.0;
+    let rects = layout_at_width(width, |ui, sink| {
+        ui.horizontal(|ui| {
+            for (label, value) in [
+                ("Shootday", "20260706_EP101_Day05_MU"),
+                ("Roll resuelto", "D_CAM_A001"),
+                ("Tamaño fuente", "5.4 GB"),
+            ] {
+                let r = ui.scope(|ui| plan_stat(ui, label, value)).response.rect;
+                sink.borrow_mut().push(r);
+                ui.add_space(20.0);
+            }
+        });
+    });
+    assert_eq!(rects.len(), 3);
+    for rect in &rects {
+        assert!(
+            rect.height() <= 40.0,
+            "plan stat wrapped onto extra lines: height={} at width={width}",
+            rect.height()
+        );
+    }
+}
+
+/// "✓ existe ✓ escribible" rendered as empty boxes: U+2713 has no glyph
+/// in egui's builtin fonts. Since the Apple-typography pass (2026-07-06)
+/// the app PREPENDS system SF fonts at startup, so this sweep installs
+/// the same definitions `run_app` does — the exact chain the app ships
+/// on this machine, Apple faces first, egui builtins as the coverage
+/// net. Sweep every ES/EN string (engine output is echoed into the GUI
+/// log, so all of them can end up on screen) plus the symbol literals
+/// the panels paint directly, so no future key can silently land a
+/// tofu character.
+#[test]
+fn every_ui_string_renders_without_tofu() {
+    let ctx = egui::Context::default();
+    ctx.set_fonts(fonts::definitions());
+    let mut bad: Vec<String> = Vec::new();
+    let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let font_id = egui::FontId::proportional(13.0);
+        let mut check = |origin: &str, text: &str| {
+            for c in text.chars() {
+                if c == '\n' {
+                    continue;
+                }
+                if !ui.ctx().fonts_mut(|f| f.has_glyph(&font_id, c)) {
+                    bad.push(format!("{origin}: U+{:04X} '{c}'", c as u32));
+                }
+            }
+        };
+        for (table, name) in [(&crate::strings::ES, "ES"), (&crate::strings::EN, "EN")] {
+            for (key, text) in table.iter() {
+                check(&format!("{name}:{key}"), text);
+            }
+        }
+        // Symbol literals painted straight from gui.rs (not via tr()).
+        for literal in ["×", "★", "…", "—", "·"] {
+            check("gui.rs literal", literal);
+        }
+    });
+    bad.sort();
+    assert!(
+        bad.is_empty(),
+        "tofu (glyph missing from the app's font stack) in UI strings:\n{}",
+        bad.join("\n")
+    );
+}
+
+// ============================================================================
+// Behavioral hit-test storm (crash hunt, 2026-07-08)
+// ============================================================================
+//
+// Field report: "al clicar en varios botones la app se cierra". Two crash classes,
+// both surfacing as the SAME egui panic (`hit_test.rs:365`, `unwrap` on
+// `None`): (1) a widget Id collision from a per-item interactive widget in a
+// render loop that isn't salted per row, and (2) a degenerate/NaN widget rect
+// from an unguarded width/size computation. Both corrupt egui's CROSS-FRAME
+// widget-rect cache during render and only panic LATER, inside `hit_test`, on
+// the next frame the pointer interacts — which is why the app dies on a click
+// far from the culprit widget.
+//
+// The regression pins in `native_ui_test.rs` are SOURCE GREPS (they assert a
+// literal `push_id((...)` is present); they cannot find a NEW collision. This
+// harness instead DRIVES the real UI (`NativeApp::body`) through several egui
+// frames on one Context with a sweeping pointer, so any surviving collision or
+// degenerate rect panics the test exactly as it crashes the app. Hover only
+// (no button press) so no widget response fires — the storm exercises layout +
+// hit-testing without ever invoking a real action handler (enqueue/save/spawn).
+
+/// Run `render` through `frames` egui passes on a SINGLE Context, hovering a
+/// pointer that sweeps the whole `width`×2000 panel. A duplicate widget Id or
+/// a degenerate rect mounted on frame N is hit-tested on frame N+1, so a
+/// panic from egui's `hit_test` propagates here as a test failure.
+fn hit_test_storm<F>(width: f32, height: f32, mut render: F)
+where
+    F: FnMut(&mut egui::Ui),
+{
+    let ctx = egui::Context::default();
+    configure_style(&ctx);
+    ctx.set_fonts(fonts::definitions());
+    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(width, height));
+    // Wrap the UI so a full-area DRAG widget sits behind everything the app
+    // renders. The `hit_test.rs:365` crash only fires when the pointer hits a
+    // click widget AND a drag widget at once; in the real app that drag widget
+    // is the column ScrollArea / a TextEdit, but headless a non-overflowing
+    // ScrollArea senses no drag. This guaranteed drag background makes the
+    // detector faithful: ANY click widget the app produces whose `rect` holds
+    // a NaN (a degenerate coordinate from unguarded manual-rect math — the
+    // actual root cause) detonates the same panic here, no matter the width or
+    // which button it is. It paints nothing and consumes no layout space.
+    let mut frame = |input: egui::RawInput| {
+        let _ = ctx.run_ui(input, |ui| {
+            ui.set_max_width(width);
+            let bg = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(width, height));
+            let _ = ui.interact(bg, egui::Id::new("storm_drag_bg"), egui::Sense::drag());
+            render(ui);
+        });
+    };
+    // Warm-up frame so the first hit-test runs against a populated rect cache.
+    frame(egui::RawInput {
+        screen_rect: Some(screen),
+        ..Default::default()
+    });
+    // Sweep a lattice of HOVER positions. Two detectors run: (1) in debug,
+    // egui asserts a NaN `max_rect` the instant a degenerate child Ui is
+    // created during render — so even the warm-up frame catches most NaN with
+    // no pointer at all; (2) the drag-background + a hovered click widget
+    // reproduces the release-only `hit_test.rs:365` path. Hover never fires a
+    // widget response, so the storm triggers no real action handler (no file
+    // dialog, no config write, no spawned process). A coarse lattice is enough:
+    // a NaN rect corrupts the whole column's layout, not one stray pixel.
+    let cols = 6usize;
+    let rows = 6usize;
+    for r in 0..rows {
+        for c in 0..cols {
+            let pos = egui::pos2(
+                width * (c as f32 + 0.5) / cols as f32,
+                height * (r as f32 + 0.5) / rows as f32,
+            );
+            frame(egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![egui::Event::PointerMoved(pos)],
+                ..Default::default()
+            });
+        }
+    }
+}
+
+/// Un job que no copia debe presentarse por su propia etiqueta de acción, nunca
+/// como "Copiando": solo la ingesta usa ese texto.
+#[test]
+fn non_copy_jobs_are_not_labelled_as_copying() {
+    let mut app = NativeApp::new();
+    app.current_job_id = Some("job-check".to_string());
+    app.current_job_action = Some(NativeAction::ReleaseCheck);
+    let status = app.display_status();
+    assert!(
+        !status.contains(tr("status.copying_pct").split('·').next().unwrap().trim()),
+        "un release check se presenta como copia: {status}"
+    );
+    assert!(
+        status.contains(tr("action.release_check")),
+        "el status no nombra la acción real: {status}"
+    );
+    let label = app.progress_label();
+    assert_ne!(
+        label,
+        tr("progress.copying_verifying"),
+        "la caption de copia aparece en un job que no copia"
+    );
+
+    // El botón hero tiene su propio call site del mismo mislabel: con un
+    // job no-copia corriendo mostraba "Copiando…" (visto en vivo tras
+    // arreglar los otros dos). Mismo criterio.
+    app.current_job_action = Some(NativeAction::ReleaseCheck);
+    assert_ne!(
+        app.hero_job_label(),
+        tr("hero.copying"),
+        "el hero dice Copiando… con un job que no copia"
+    );
+
+    // Las copias reales conservan su wording de siempre, exacto.
+    {
+        app.current_job_action = Some(NativeAction::Ingest);
+        assert!(
+            app.display_status().starts_with("Copiando"),
+            "una copia real perdió su wording: {}",
+            app.display_status()
+        );
+        assert_eq!(app.progress_label(), tr("progress.copying_verifying"));
+        assert_eq!(app.hero_job_label(), tr("hero.copying"));
+    }
+}
+
+/// Validation anchor for the storm's detector. The real crash fires when a
+/// widget's `rect` carries a NaN (NaN != NaN breaks `close.position(|w| *w ==
+/// hit_click)` in `hit_test.rs:365`). This proves the storm actually catches
+/// that: a render that emits one NaN-rect click widget MUST make the storm
+/// panic. If this ever stops panicking, the detector has gone blind and every
+/// "no panic" result below is worthless.
+#[test]
+fn storm_detects_a_nan_widget_rect() {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {})); // silence the expected panic's noise
+    let caught = std::panic::catch_unwind(|| {
+        hit_test_storm(400.0, 300.0, |ui| {
+            let nan = f32::NAN;
+            let rect = egui::Rect::from_min_size(egui::pos2(50.0, 50.0), egui::vec2(nan, 30.0));
+            let _ = ui.interact(rect, egui::Id::new("NAN_CLICK"), egui::Sense::click());
+        });
+    });
+    std::panic::set_hook(prev);
+    assert!(
+        caught.is_err(),
+        "storm failed to detect a NaN widget rect — the crash detector is blind"
+    );
+}
+
+/// Build a NativeApp with EVERY panel mounted and populated past the "2+
+/// items" thresholds, so a storm exercises the whole UI, not just the default
+/// empty view. Any panel left unmounted is a panel the storm cannot vet.
+fn fully_mounted_app() -> NativeApp {
+    let mut app = NativeApp::new();
+    app.locations = (0..6)
+        .map(|i| {
+            json!({
+                "name": format!("CARD_{i}"),
+                "path": format!("/Volumes/CARD_{i}"),
+                "free_gb": 40.0 + i as f64 * 10.0,
+                "total_gb": 500.0,
+                "used_pct": 55.0 + i as f64 * 6.0,
+            })
+        })
+        .collect();
+    app.ejected.clear();
+    app.project_open = true;
+    app.project_advanced_open = true;
+    app.preset_prompt = Some(String::new());
+    // A plan with 2+ roots → plan_panel + render_plan_root + review_panel mount.
+    app.current_plan = Some(Plan {
+        shootday: "20260708_EP1_Day05".to_string(),
+        camera: "B_CAM".to_string(),
+        roll: "A001".to_string(),
+        source_gb: Some(120.0),
+        roots: vec![
+            crate::gui_model::PlanRoot {
+                role: "source".to_string(),
+                root: "/Volumes/CARD_0".to_string(),
+                exists: true,
+                writable: true,
+                free_gb: Some(200.0),
+                fits_source: Some(true),
+                ..Default::default()
+            },
+            crate::gui_model::PlanRoot {
+                role: "backup".to_string(),
+                root: "/Volumes/CARD_1".to_string(),
+                exists: true,
+                writable: true,
+                free_gb: Some(0.0),
+                fits_source: Some(false),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    });
+    // A running job with progress whose totals are still ZERO — the exact
+    // "just started, totals unknown" state where a `done / total` fraction is
+    // 0/0 = NaN. If that NaN reaches an interactive widget rect, the storm
+    // detonates.
+    app.current_job_id = Some("job-1".to_string());
+    app.current_job_action = Some(NativeAction::Ingest);
+    app.current_progress = Some(Progress {
+        stage: "Copiando".to_string(),
+        file: "B_CAM_A001_0001.mxf".to_string(),
+        file_index: 0,
+        file_count: 0,
+        bytes_done: 0,
+        bytes_total: 0,
+        mbps: 0.0,
+        eta_seconds: 0,
+    });
+    app.review_rows = vec![
+        crate::gui_model::ReviewClipRow {
+            filename: "B_CAM_A001_0001.mxf".to_string(),
+            thumbnail: None,
+            circle: false,
+            rating: 3,
+            note: "ok".to_string(),
+        },
+        crate::gui_model::ReviewClipRow {
+            filename: "B_CAM_A001_0002.mxf".to_string(),
+            thumbnail: None,
+            circle: true,
+            rating: 5,
+            note: String::new(),
+        },
+    ];
+    app
+}
+
+#[test]
+fn route_ready_requires_source_and_primary_while_backup_is_optional() {
+    let mut app = NativeApp::new();
+    app.config["source"] = json!("/Volumes/CARD");
+    app.config["root"] = json!("/Volumes/PRIMARY/DEMO_FILM");
+    app.config["root2"] = json!("");
+    app.config["copy_plan_b"] = json!(true);
+
+    assert!(app.route_ready());
+
+    app.config["root2"] = json!("/Volumes/BACKUP/DEMO_FILM");
+    assert!(app.route_ready());
+
+    app.config["root"] = json!("");
+    assert!(!app.route_ready());
+
+    app.config["root"] = json!("/Volumes/PRIMARY/DEMO_FILM");
+    app.config["source"] = json!("");
+    assert!(!app.route_ready());
+}
+
+#[test]
+fn visual_route_status_stays_incomplete_until_assigned_media_is_physically_verified() {
+    let mut app = NativeApp::new();
+    app.config["source"] = json!("/Volumes/CARD");
+    app.config["root"] = json!("/Volumes/PRIMARY/DEMO_FILM");
+    app.config["root2"] = json!("");
+    app.config["copy_plan_b"] = json!(true);
+    app.locations = vec![
+        json!({
+            "name": "CARD",
+            "path": "/Volumes/CARD",
+            "project_path": "/Volumes/CARD"
+        }),
+        json!({
+            "name": "PRIMARY",
+            "path": "/Volumes/PRIMARY",
+            "project_path": "/Volumes/PRIMARY/DEMO_FILM"
+        }),
+    ];
+
+    assert!(
+        app.route_ready(),
+        "backup must remain optional for engine readiness"
+    );
+    assert!(
+        !app.physical_route_ready(),
+        "missing stable physical identities must keep the visual route blocked"
+    );
+    let board = disk_assignment_board_model(&app.config, &app.locations, &app.path_overrides);
+    assert!(
+        panels::required_board_roles_assigned(&board),
+        "assigned-but-unverified media need recovery copy, not assignment copy"
+    );
+    assert_eq!(panels::route_endpoint_color(&board.source), WARN());
+    assert_eq!(panels::route_endpoint_color(&board.primary), WARN());
+    assert_eq!(app.display_status(), tr("status.route_incomplete"));
+    assert_eq!(app.display_status_color(), WARN());
+
+    app.locations[0]["stable_id"] = json!("media-card-001");
+    app.locations[1]["stable_id"] = json!("primary-ssd-001");
+    assert!(app.physical_route_ready());
+    let board = disk_assignment_board_model(&app.config, &app.locations, &app.path_overrides);
+    assert_eq!(panels::route_endpoint_color(&board.source), ACCENT());
+    assert_eq!(panels::route_endpoint_color(&board.primary), ACCENT());
+    assert_eq!(app.display_status(), tr("status.route_ready"));
+    assert_eq!(app.display_status_color(), ACCENT());
+}
+
+/// THE HUNT: drive the real, fully-mounted UI through a pointer storm across
+/// the whole legal width range AND pathologically narrow widths. If any panel
+/// computes a degenerate (NaN / non-finite) widget rect from unguarded
+/// manual-rect math, the storm detonates egui's hit_test exactly as clicking a
+/// button crashes the app. Must run clean at every width.
+#[test]
+fn storm_over_full_ui_never_produces_a_degenerate_rect() {
+    // The real window range (1024 min, 1440 default) plus the stacked
+    // threshold and a couple of pathological narrows to flush width-driven
+    // degeneracies. Each width rebuilds the app so state never bleeds across.
+    for &w in &[1440.0, 1024.0, 700.0, 200.0] {
+        let mut app = fully_mounted_app();
+        hit_test_storm(w, 700.0, |ui| app.body(ui));
+    }
+}
+
+/// Choosing a card in the window must recognise the project's own cameras, not
+/// only the built-in names.
+#[test]
+fn choosing_a_source_detects_the_project_cameras() {
+    let card = tempfile::tempdir().unwrap();
+    for index in 1..=2 {
+        std::fs::write(card.path().join(format!("KOMODO_{index:04}.MOV")), b"x").unwrap();
+    }
+    let mut app = NativeApp::new();
+    app.project_form.cameras = "KOMODO, VENICE".into();
+    app.assign_path("source", &card.path().to_string_lossy());
+    assert_eq!(app.config["camera"], "KOMODO");
+}
