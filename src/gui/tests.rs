@@ -635,6 +635,32 @@ fn storm_over_full_ui_never_produces_a_degenerate_rect() {
     }
 }
 
+/// The same storm over the controls that move, in every state they have.
+#[test]
+fn storm_over_the_moving_controls_never_produces_a_degenerate_rect() {
+    for &w in &[1440.0, 1024.0, 200.0, 20.0] {
+        let mut app = fully_mounted_app();
+        app.pending_undo = Some(stop::PendingUndo {
+            job_id: "job-1".to_string(),
+            text: "3 files".to_string(),
+        });
+        hit_test_storm(w, 700.0, |ui| {
+            app.hero_section(ui);
+            for face in [panels::HeroFace::Copying, panels::HeroFace::Verified] {
+                for morph in [0.0, 0.5, 1.0] {
+                    ui.push_id((face as u8, morph.to_string()), |ui| {
+                        app.hero_progress(ui, egui::vec2(w, 44.0), face, morph, Some("Queue"));
+                    });
+                }
+            }
+            hold_button(ui, "hold", "Hold", OK(), ACCENT_INK, 150.0);
+            switch_toggle(ui, "switch", true);
+            segmented_control(ui, "segments", &["A", "B", "C"], "B");
+            app.undo_modal(ui.ctx());
+        });
+    }
+}
+
 /// Choosing a card in the window must recognise the project's own cameras, not
 /// only the built-in names.
 #[test]
@@ -647,4 +673,91 @@ fn choosing_a_source_detects_the_project_cameras() {
     app.project_form.cameras = "KOMODO, VENICE".into();
     app.assign_path("source", &card.path().to_string_lossy());
     assert_eq!(app.config["camera"], "KOMODO");
+}
+
+/// Drive real frames with a pointer: `script` gives, per frame, whether the
+/// button is down at `at`. Returns how many frames the control fired on.
+fn press_frames(
+    at: egui::Pos2,
+    script: &[bool],
+    mut control: impl FnMut(&mut egui::Ui) -> bool,
+) -> usize {
+    let ctx = egui::Context::default();
+    configure_style(&ctx);
+    ctx.set_fonts(fonts::definitions());
+    let mut down = false;
+    let mut fired = 0;
+    for (n, want) in std::iter::once(&false).chain(script).enumerate() {
+        let mut events = vec![egui::Event::PointerMoved(at)];
+        if *want != down {
+            down = *want;
+            events.push(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: down,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 200.0),
+            )),
+            time: Some(n as f64 * 0.05),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(input, |ui| fired += usize::from(control(ui)));
+    }
+    fired
+}
+
+#[test]
+fn releasing_a_card_needs_a_hold_not_a_click() {
+    let control = |ui: &mut egui::Ui| hold_button(ui, "t", "Hold", OK(), ACCENT_INK, 200.0);
+    let at = egui::pos2(60.0, 16.0);
+    let click = [true, true, false, false];
+    assert_eq!(press_frames(at, &click.repeat(10), control), 0, "clicks");
+    assert_eq!(press_frames(at, &[true; 60], control), 1, "one full hold");
+    assert_eq!(
+        press_frames(egui::pos2(700.0, 150.0), &[true; 60], control),
+        0,
+        "held somewhere else"
+    );
+}
+
+#[test]
+fn the_ingest_button_is_green_only_for_a_verified_copy() {
+    let mut app = NativeApp::new();
+    assert_eq!(app.hero_face(), panels::HeroFace::Button);
+
+    app.current_job_id = Some("job-1".to_string());
+    app.current_job_action = Some(NativeAction::Ingest);
+    app.current_progress = Some(Progress {
+        stage: "copy".to_string(),
+        file: String::new(),
+        file_index: 1,
+        file_count: 1,
+        bytes_done: 10,
+        bytes_total: 10,
+        mbps: 0.0,
+        eta_seconds: 0,
+    });
+    app.verified_at = Some(Instant::now());
+    assert_eq!(app.hero_face(), panels::HeroFace::Copying, "100% of bytes");
+
+    app.current_job_action = Some(NativeAction::ReleaseCheck);
+    assert_eq!(app.hero_face(), panels::HeroFace::Button, "not a copy");
+
+    app.current_job_id = None;
+    assert_eq!(app.hero_face(), panels::HeroFace::Button, "not verified");
+}
+
+#[test]
+fn the_pill_glides_between_cells_and_never_leaves_the_row() {
+    let cell = |x: f32| egui::Rect::from_min_size(egui::pos2(x, 0.0), egui::vec2(10.0, 5.0));
+    let cells = [cell(0.0), cell(20.0), cell(40.0)];
+    assert_eq!(pill_rect(&cells, 1.5), cell(30.0));
+    assert_eq!(pill_rect(&cells, 9.0), cells[2]);
+    assert_eq!(pill_rect(&cells, f32::NAN), cells[0]);
 }

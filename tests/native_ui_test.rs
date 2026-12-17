@@ -275,7 +275,7 @@ fn native_host_uses_the_consola_redesign_visual_system() {
         ("journal.save_as_preset_button", "Guardar como Preset…"),
         ("switch.keep_root_order", "Mantener orden de discos"),
         ("gate.locked_pill", "Tarjeta protegida"),
-        ("gate.release_button", "Liberar Tarjeta…"),
+        ("gate.release_button", "Mantén Pulsado para Liberar"),
         ("gate.released_pill", "Tarjeta liberada"),
     ] {
         assert_eq!(
@@ -808,7 +808,7 @@ fn gate_strings_match_es_table() {
             "Tarjeta liberada por el operador · sigue el procedimiento DIT",
         ),
         ("gate.released_pill", "Tarjeta liberada"),
-        ("gate.release_button", "Liberar Tarjeta…"),
+        ("gate.release_button", "Mantén Pulsado para Liberar"),
         ("gate.locked_pill", "Tarjeta protegida"),
         (
             "gate.locked_help",

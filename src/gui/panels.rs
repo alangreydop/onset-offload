@@ -333,7 +333,16 @@ impl eframe::App for NativeApp {
                     }
                 });
             });
+        self.undo_modal(ui.ctx());
     }
+}
+
+/// See `NativeApp::hero_face`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HeroFace {
+    Button,
+    Copying,
+    Verified,
 }
 
 impl NativeApp {
@@ -1983,6 +1992,110 @@ impl NativeApp {
         });
     }
 
+    /// What the ingest button shows. Green means verified, never "100% of the
+    /// bytes": a finished copy still has its seals and report to write.
+    pub(crate) fn hero_face(&self) -> HeroFace {
+        if self.current_job_id.is_some() {
+            return if matches!(self.current_job_action, Some(NativeAction::Ingest)) {
+                HeroFace::Copying
+            } else {
+                HeroFace::Button
+            };
+        }
+        let fresh = self
+            .verified_at
+            .is_some_and(|at| at.elapsed().as_secs_f32() < VERIFIED_SECONDS);
+        if fresh && self.release_verified() {
+            HeroFace::Verified
+        } else {
+            HeroFace::Button
+        }
+    }
+
+    /// The ingest button as a progress bar. The bar itself takes no clicks;
+    /// queueing the next card has its own button beside it. Returns whether
+    /// that button was clicked.
+    pub(crate) fn hero_progress(
+        &self,
+        ui: &mut egui::Ui,
+        full: egui::Vec2,
+        face: HeroFace,
+        morph: f32,
+        queue_label: Option<&str>,
+    ) -> bool {
+        let (rect, _) = ui.allocate_exact_size(full, egui::Sense::hover());
+        let verified = face == HeroFace::Verified;
+        let queue_label = queue_label.filter(|_| !verified);
+        let queue_width = if queue_label.is_some() {
+            (rect.width() * 0.32).min(180.0) * morph
+        } else {
+            0.0
+        };
+        let bar = egui::Rect::from_min_max(
+            rect.min,
+            egui::pos2(rect.right() - queue_width, rect.bottom()),
+        );
+        let done = unit(self.progress_value());
+        // One poll a second: glide between readings, per job.
+        let shown = if verified {
+            1.0
+        } else {
+            unit(ui.ctx().animate_value_with_time(
+                ui.id().with(("hero_fill", &self.current_job_id)),
+                done,
+                JOB_POLL_INTERVAL.as_secs_f32(),
+            ))
+        };
+        let label = if verified {
+            tr("hero.verified").to_string()
+        } else if done >= 1.0 {
+            tr("hero.finishing").to_string()
+        } else {
+            trf(
+                "hero.copying_pct",
+                &[("pct", &((shown * 100.0).floor() as i32).to_string())],
+            )
+        };
+        let (fill, ink) = if verified {
+            (OK(), Color32::from_rgb(0x04, 0x21, 0x0d))
+        } else if done >= 1.0 {
+            // Seals and reports can take a while with the bar already full:
+            // a slow pulse tells "still working" from "stuck".
+            let wave = ui.input(|i| (i.time * 2.5).sin()) as f32 * 0.5 + 0.5;
+            ui.ctx().request_repaint_after(Duration::from_millis(33));
+            (ACCENT().lerp_to_gamma(SURFACE_3(), 0.3 * wave), ACCENT_INK)
+        } else {
+            (ACCENT(), ACCENT_INK)
+        };
+        paint_fill(
+            ui,
+            bar,
+            10,
+            shown,
+            &label,
+            egui::FontId::new(15.0, weight_family(WEIGHT_SEMIBOLD)),
+            &FillColors {
+                base: ACCENT().lerp_to_gamma(SURFACE_3(), morph),
+                fill,
+                text: TEXT(),
+                text_on_fill: ink,
+            },
+        );
+        if verified {
+            // Wake up to hand the button back when the green moment ends.
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
+        }
+        let Some(queue_label) = queue_label.filter(|_| morph >= 1.0) else {
+            return false;
+        };
+        let queue = egui::Rect::from_min_max(
+            egui::pos2((bar.right() + SPACE_2).min(rect.right() - 1.0), rect.top()),
+            rect.max,
+        );
+        ui.put(queue, hero_button(queue_label, ButtonTone::Solid))
+            .clicked()
+    }
+
     /// The one primary action, driven entirely by existing state: no route
     /// (disabled) / ready (accent "Ingestar y verificar") / running (ghost pulse-ish) /
     /// last job failed (danger "Reintentar ingesta") / verified (accent
@@ -2068,11 +2181,21 @@ impl NativeApp {
         };
         ui.vertical(|ui| {
             ui.set_width(ui.available_width());
-            let full = egui::vec2(ui.available_width(), 44.0);
-            let clicked = ui
-                .add_enabled_ui(enabled, |ui| ui.add_sized(full, hero_button(&label, tone)))
-                .inner
-                .clicked();
+            let full = egui::vec2(ui.available_width(), HERO_H);
+            let face = self.hero_face();
+            // 0 is the button, 1 is the bar.
+            let morph = ui.ctx().animate_bool_with_time(
+                ui.id().with("hero_morph"),
+                face != HeroFace::Button,
+                GLIDE_SECONDS,
+            );
+            let clicked = if face == HeroFace::Button {
+                ui.add_enabled_ui(enabled, |ui| ui.add_sized(full, hero_button(&label, tone)))
+                    .inner
+                    .clicked()
+            } else {
+                self.hero_progress(ui, full, face, morph, enabled.then_some(label.as_str()))
+            };
             if clicked {
                 self.run_action(NativeAction::Ingest);
             }

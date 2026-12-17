@@ -41,6 +41,7 @@ use crate::{
 mod fonts;
 mod icons;
 mod jobs;
+mod motion;
 mod panels;
 mod release;
 mod settings;
@@ -52,6 +53,7 @@ mod widgets;
 pub(crate) use fonts::*;
 pub(crate) use icons::*;
 pub(crate) use jobs::*;
+pub(crate) use motion::*;
 pub(crate) use state::*;
 pub(crate) use theme::*;
 pub(crate) use widgets::*;

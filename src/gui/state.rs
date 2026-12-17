@@ -34,6 +34,10 @@ pub(crate) struct NativeApp {
     /// B05: identidad editable + física capturada al verificarse la copia;
     /// `release_verified()` exige que siga coincidiendo con config y media.
     pub(crate) verified_identity: Option<GateIdentity>,
+    /// When the last ingest was verified, for the ingest button's green moment.
+    pub(crate) verified_at: Option<Instant>,
+    /// A stopped or failed ingest waiting for Keep or Undo.
+    pub(crate) pending_undo: Option<super::stop::PendingUndo>,
     /// Wave 3: identidad completa capturada al LANZAR el job (no al
     /// completarlo). Si cambia un campo o volumen físico entre lanzamiento y
     /// completitud, el éxito del job A NO se acredita a la config/media B.
@@ -139,6 +143,8 @@ impl NativeApp {
             released: false,
             copy_verified: false,
             verified_identity: None,
+            verified_at: None,
+            pending_undo: None,
             launch_identity: None,
             auto_refresh: true,
             project_form: ProjectForm::load(),

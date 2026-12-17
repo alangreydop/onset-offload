@@ -38,7 +38,9 @@ impl NativeApp {
     }
 
     pub(crate) fn poll_job_if_due(&mut self) {
-        if self.last_job_poll.elapsed() < JOB_POLL_INTERVAL {
+        // Keep or Undo comes first: attaching to the next queued job here
+        // would let the undo take its place on the job card.
+        if self.pending_undo.is_some() || self.last_job_poll.elapsed() < JOB_POLL_INTERVAL {
             return;
         }
         self.last_job_poll = Instant::now();
@@ -122,6 +124,9 @@ impl NativeApp {
                     // B05: la verificación queda ligada a la identidad EXACTA
                     // de esta ingesta (fuente/roots/cámara/roll/jornada).
                     self.verified_identity = current_identity.ok();
+                    if matches!(self.current_job_action, Some(NativeAction::Ingest)) {
+                        self.verified_at = Some(Instant::now());
+                    }
                 } else {
                     // Drift: el job se completó pero la config cambió. No
                     // acreditar la copia; el operador debe re-verificar.

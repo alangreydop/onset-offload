@@ -70,7 +70,7 @@ impl NativeApp {
     }
 
     /// Header-right gate control: bloqueado (fail pill) / listo (ok button,
-    /// pulses) / liberado (neutral pill). The full-width safety strip below
+    /// held to confirm) / liberado (neutral pill). The full-width safety strip below
     /// the header carries the matching explanatory sentence.
     pub(crate) fn gate_control(&mut self, ui: &mut egui::Ui) {
         if self.released {
@@ -99,15 +99,16 @@ impl NativeApp {
             // Design v2: the release button is 13/700, distinct from every
             // other secondary button's 600 — the single most safety-
             // critical action in the app earns the heaviest available weight.
-            if ui
-                .add(styled_button(
-                    tr("gate.release_button"),
-                    ButtonTone::Ok,
-                    150.0,
-                    WEIGHT_BOLD,
-                ))
-                .clicked()
-            {
+            // Held, not clicked: the next thing that happens to a released
+            // card is that someone formats it.
+            if hold_button(
+                ui,
+                "release_card",
+                tr("gate.release_button"),
+                OK(),
+                Color32::from_rgb(0x04, 0x21, 0x0d),
+                150.0,
+            ) {
                 self.release_card();
             }
         } else {

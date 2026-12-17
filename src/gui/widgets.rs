@@ -683,6 +683,10 @@ pub(crate) fn segmented_control(
             .corner_radius(egui::CornerRadius::same(7))
             .inner_margin(egui::Margin::same(2))
             .show(ui, |ui| {
+                // The active pill is painted under the labels, so its slot is
+                // reserved before them and filled once their rects are known.
+                let pill = ui.painter().add(egui::Shape::Noop);
+                let mut cells: Vec<egui::Rect> = Vec::with_capacity(options.len());
                 ui.horizontal(|ui| {
                     // Crash-class fix (2026-07-07, see role_segmented_control):
                     // the old `.max(1.0) - 2.0` clamped BEFORE subtracting,
@@ -691,29 +695,56 @@ pub(crate) fn segmented_control(
                     let seg_width = (ui.available_width() / options.len() as f32 - 2.0).max(1.0);
                     for option in options {
                         let on = *option == active;
-                        let (fill, text) = if on {
-                            (SURFACE_3(), TEXT())
-                        } else {
-                            (Color32::TRANSPARENT, MUTED())
-                        };
+                        let text = if on { TEXT() } else { MUTED() };
                         let resp = ui.add_sized(
                             // Design v2 §B: every regular control (fields,
                             // selects, segmented) shares CONTROL_H (28, the
                             // macOS HIG minimum target) — was 26.
                             egui::vec2(seg_width, CONTROL_H),
                             egui::Button::new(sf_text(*option, 12.0, WEIGHT_SEMIBOLD, text))
-                                .fill(fill)
+                                .fill(Color32::TRANSPARENT)
                                 .stroke(Stroke::NONE)
                                 .corner_radius(egui::CornerRadius::same(6)),
                         );
+                        cells.push(resp.rect);
                         if resp.clicked() && !on {
                             picked = Some(option.to_string());
                         }
                     }
                 });
+                if let Some(index) = options.iter().position(|option| *option == active) {
+                    // Animate the position in the row, not pixels: resizing
+                    // the window must not make the pill drift.
+                    let at = ui.ctx().animate_value_with_time(
+                        ui.id().with("pill"),
+                        index as f32,
+                        GLIDE_SECONDS,
+                    );
+                    ui.painter().set(
+                        pill,
+                        egui::Shape::rect_filled(
+                            pill_rect(&cells, at),
+                            egui::CornerRadius::same(6),
+                            SURFACE_3(),
+                        ),
+                    );
+                }
             });
     });
     picked
+}
+
+/// The pill between two cells of a row: `at` 1.5 is halfway from cell 1 to 2.
+pub(crate) fn pill_rect(cells: &[egui::Rect], at: f32) -> egui::Rect {
+    let last = cells.len().saturating_sub(1);
+    let at = if at.is_finite() {
+        at.clamp(0.0, last as f32)
+    } else {
+        0.0
+    };
+    let from = cells[at.floor() as usize];
+    let to = cells[at.ceil() as usize];
+    from.lerp_towards(&to, at.fract())
 }
 
 /// The role segmented control on each volume row: Fuente | Primario | Backup | —.
@@ -804,17 +835,24 @@ pub(crate) fn switch_toggle(ui: &mut egui::Ui, id: impl std::hash::Hash, on: boo
     ui.push_id(id, |ui| {
         let (rect, response) = ui.allocate_exact_size(egui::vec2(36.0, 22.0), egui::Sense::click());
         clicked = response.clicked();
-        let fill = if on { OK() } else { SURFACE_3() };
+        let t = ui
+            .ctx()
+            .animate_bool_with_time(ui.id().with("knob"), on, GLIDE_SECONDS);
+        let fill = SURFACE_3().lerp_to_gamma(OK(), t);
         ui.painter()
             .rect_filled(rect, egui::CornerRadius::same(11), fill);
-        let knob_x = if on {
-            rect.right() - 11.0
-        } else {
-            rect.left() + 11.0
-        };
-        ui.painter().circle_filled(
-            egui::pos2(knob_x, rect.center().y),
-            9.0,
+        // The knob widens while it travels and is round again at each end.
+        let stretch = 4.0 * t * (1.0 - t) * 5.0;
+        let knob = egui::Rect::from_center_size(
+            egui::pos2(
+                egui::lerp(rect.left() + 11.0..=rect.right() - 11.0, t),
+                rect.center().y,
+            ),
+            egui::vec2(18.0 + stretch, 18.0 - stretch * 0.3),
+        );
+        ui.painter().rect_filled(
+            knob,
+            egui::CornerRadius::same(9),
             Color32::from_rgb(255, 255, 255),
         );
     });
@@ -826,7 +864,6 @@ pub(crate) enum ButtonTone {
     Ghost,
     Solid,
     Accent,
-    Ok,
     Danger,
 }
 
@@ -846,7 +883,6 @@ pub(crate) fn styled_button(
         ButtonTone::Ghost => (Color32::TRANSPARENT, hairline_stroke(), MUTED()),
         ButtonTone::Solid => (SURFACE_3(), Stroke::NONE, TEXT_SOFT()),
         ButtonTone::Accent => (ACCENT(), Stroke::NONE, ACCENT_INK),
-        ButtonTone::Ok => (OK(), Stroke::NONE, Color32::from_rgb(0x04, 0x21, 0x0d)),
         ButtonTone::Danger => (FAIL(), Stroke::NONE, ACCENT_INK),
     };
     egui::Button::new(sf_text(label.into(), 13.0, weight, text))

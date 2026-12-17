@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Releasing a card and undoing an ingest now need the button held for 1.2 seconds, with the mouse or with Space or Enter. Before, releasing took a single click.
+- The ingest button becomes the progress bar while a card is copied. It turns green only when the copy is verified. Queueing the next card has its own button beside it.
+- Switches and segmented controls move between states instead of jumping.
+
 ## 0.1.1 (2026-12-17)
 
 Safety fixes. **Update if you built 0.1.0.**
