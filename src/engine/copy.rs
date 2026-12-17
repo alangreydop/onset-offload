@@ -48,6 +48,16 @@ pub struct LocalWriter {
 
 impl LocalWriter {
     pub fn create(dest: &Path) -> io::Result<Self> {
+        Self::start(dest, true)
+    }
+
+    /// Like [`Self::create`], but `finalize` leaves the partial's name in place
+    /// so the caller can verify it before publishing.
+    pub fn create_deferred(dest: &Path) -> io::Result<Self> {
+        Self::start(dest, false)
+    }
+
+    fn start(dest: &Path, publish: bool) -> io::Result<Self> {
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -62,7 +72,7 @@ impl LocalWriter {
             file,
             part,
             dest: dest.to_path_buf(),
-            publish: true,
+            publish,
             discard_on_drop: true,
         })
     }

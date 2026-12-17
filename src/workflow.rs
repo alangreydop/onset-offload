@@ -7,7 +7,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use crate::common::{collect_files_strict, now_iso_seconds_tz, LinkPolicy};
+use crate::common::{collect_files_strict, now_iso_seconds_tz, portable_name, LinkPolicy};
 use crate::project::{LayoutSpec, Project, RollGrammar};
 use crate::{ascmhl, offload, proxy, report, sync};
 
@@ -132,6 +132,15 @@ type Result<T> = std::result::Result<T, WorkflowError>;
 pub fn shootday_slug(date: &str, episode_block: &str, day: &str, unit: &str) -> Result<String> {
     let parsed = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
         .map_err(|_| WorkflowError("--date debe ser YYYY-MM-DD".into()))?;
+    for (field, value) in [
+        ("--episode-block", episode_block),
+        ("--day", day),
+        ("--unit", unit),
+    ] {
+        if !crate::common::stays_in_folder(value) {
+            return Err(crate::common::bad_folder_name(field, value).into());
+        }
+    }
     Ok(format!(
         "{}_{}_{}_{}",
         parsed.format("%Y%m%d"),
@@ -832,11 +841,13 @@ fn existing_reusable_bytes(roll_dir: &Path, source_files: &[(String, u64)]) -> R
     if !roll_dir.exists() {
         return Ok(0);
     }
-    let dest: std::collections::HashMap<String, u64> =
-        strict_file_sizes(roll_dir)?.into_iter().collect();
+    let dest: std::collections::HashMap<String, u64> = strict_file_sizes(roll_dir)?
+        .into_iter()
+        .map(|(rel, size)| (portable_name(&rel), size))
+        .collect();
     Ok(source_files
         .iter()
-        .filter(|(rel, size)| dest.get(rel) == Some(size))
+        .filter(|(rel, size)| dest.get(&portable_name(rel)) == Some(size))
         .map(|(_, size)| *size)
         .sum())
 }
@@ -1672,6 +1683,17 @@ fn card_intake_steps(req: &mut CardIntakeRequest) -> Result<CardIntakeOutcome> {
             "--media-kind invalido: {}",
             req.media_kind
         )));
+    }
+    // First of all, before the speed probe or any folder: never write to the
+    // card, nor outside the folders of the day.
+    for root in workflow_roots(req) {
+        offload::refuse_root_on_source(&req.source, &root)
+            .map_err(|e| WorkflowError(e.to_string()))?;
+    }
+    crate::common::check_folder_name("--roll", &req.roll)?;
+    // The window leaves the camera empty for sound.
+    if !req.camera.is_empty() {
+        crate::common::check_folder_name("--camera", &req.camera)?;
     }
     // Fastest-disk-first: the measured-faster destination becomes
     // primary unless --keep-root-order. Decided BEFORE doctor/roll resolution so

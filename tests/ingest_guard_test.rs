@@ -44,8 +44,7 @@ fn ingest_refuses_a_destination_inside_the_source_card() {
     let root = source.join("backup_en_la_tarjeta");
 
     let err = offload::ingest(&request(&source, &root))
-        .err()
-        .expect("a destination inside the source card must be refused");
+        .expect_err("a destination inside the source card must be refused");
     let msg = err.to_string();
     assert!(
         msg.contains("solapa") || msg.contains("overlap"),
@@ -79,8 +78,7 @@ fn ingest_refuses_a_source_inside_the_destination_tree() {
 
     // Re-ingestar el roll sellado usando el MISMO árbol como destino.
     let err = offload::ingest(&request(&sealed_roll, &root))
-        .err()
-        .expect("a source inside the destination tree must be refused");
+        .expect_err("a source inside the destination tree must be refused");
     let msg = err.to_string();
     assert!(
         msg.contains("solapa") || msg.contains("overlap"),

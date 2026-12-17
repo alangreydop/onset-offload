@@ -64,8 +64,7 @@ fn ingest_refuses_a_roll_locked_by_a_live_process() {
     fs::write(&lock, std::process::id().to_string()).unwrap();
 
     let err = offload::ingest(&request(&source, &root))
-        .err()
-        .expect("a locked roll must refuse the second ingest");
+        .expect_err("a locked roll must refuse the second ingest");
     let msg = err.to_string();
     assert!(
         msg.contains("ingesta") || msg.contains("ingest"),

@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 
 use crate::branding;
 use crate::common::{
-    collect_files_strict, md5_file, mtime_iso, now_iso_seconds_tz, safe_token, xml_escape,
-    LinkPolicy,
+    collect_files_strict, md5_file, mtime_iso, now_iso_seconds_tz, portable_name, safe_token,
+    xml_escape, LinkPolicy,
 };
 
 pub const ASC_NS: &str = "urn:ASC:MHL:v2.0";
@@ -319,14 +319,14 @@ pub fn verify(roll_dir: &Path, roll: &str, mhl: Option<&Path>) -> Result<VerifyR
             mismatch += 1;
         }
     }
-    let listed: std::collections::HashSet<&str> = entries
+    let listed: std::collections::HashSet<String> = entries
         .iter()
-        .map(|entry| entry.relative_path.as_str())
+        .map(|entry| portable_name(&entry.relative_path))
         .collect();
     let extras: Vec<String> = roll_files(roll_dir)?
         .into_iter()
         .map(|(_, rel)| rel)
-        .filter(|rel| !listed.contains(rel.as_str()))
+        .filter(|rel| !listed.contains(&portable_name(rel)))
         .collect();
     Ok(VerifyResult {
         roll_dir: roll_dir.to_path_buf(),

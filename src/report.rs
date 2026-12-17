@@ -1026,6 +1026,13 @@ fn default_output(req: &ReportRequest) -> Result<PathBuf, String> {
         .root
         .as_ref()
         .ok_or("usa --output o bien --root + --shootday + --camera + --roll")?;
+    for (field, value) in [
+        ("--shootday", req.shootday.clone()),
+        ("--camera", safe_token_or_untitled(&req.camera)),
+        ("--roll", safe_token_or_untitled(&req.roll)),
+    ] {
+        crate::common::check_folder_name(field, &value)?;
+    }
     Ok(req
         .layout
         .reports(root, &req.shootday)

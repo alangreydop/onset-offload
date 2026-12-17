@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+Safety fixes:
+
+- **An offload could write on the card.** With `CARD/DCIM` as the source and `CARD` as the destination, it copied into the card. A destination on the card is now refused before anything is written.
+- **A copy that failed its check kept its final name.** A file now gets its name only after it has been read back and matches. With `--overwrite`, the old file stays until then.
+- **A disk that filled up in the middle of a file blocked the next tries.** They now work once there is space.
+- **`offload verify` passed a file that `--verify-source` had found unstable.** Such a file no longer gets a checksum.
+- **Two queued jobs could run at once** while the end-of-job notice was being sent.
+- **Names with accents on HFS+ and exFAT disks** made a good copy look incomplete.
+- **Interrupted copies could not resume on exFAT disks.**
+- `--unit`, `--day`, `--roll` and similar values with `../` are refused. They could write outside the day's folder.
+- The webhook only accepts web addresses. Other values could make `curl` read or write local files.
+
+Window:
+
 - Releasing a card and undoing an ingest now need the button held for 1.2 seconds, with the mouse or with Space or Enter. Before, releasing took a single click.
 - The ingest button becomes the progress bar while a card is copied. It turns green only when the copy is verified. Queueing the next card has its own button beside it.
 - Switches and segmented controls move between states instead of jumping.

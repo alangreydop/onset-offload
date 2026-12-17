@@ -587,12 +587,33 @@ fn lock_queue() -> MutexGuard<'static, VecDeque<QueuedJob>> {
     queue().lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Held while deciding what runs next: "is anything running?" and the start,
+/// or the end of a job and the start of the next one, are a single step. Taken
+/// before the jobs and queue locks, never while holding them.
+fn lock_turn() -> MutexGuard<'static, ()> {
+    static TURN: Mutex<()> = Mutex::new(());
+    TURN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Start the next queued job, unless a stop paused the queue (R3: a wrong disk
+/// or date usually repeats in the next intake).
+fn start_next(turn: &MutexGuard<'static, ()>) {
+    if queue_paused() {
+        return;
+    }
+    let next = lock_queue().pop_front();
+    if let Some(next) = next {
+        start_in_turn(turn, next.cmd, next.metadata);
+    }
+}
+
 /// Start `cmd` now if nothing else is running, otherwise append it to the
 /// serial queue. V1 is called ONLY for the "Ingestar" action —
 /// every other action stays gated on "no job running" as before, since a
 /// serial queue is only proven safe for repeated card-intakes:
 /// same-camera auto-roll intakes are only safe run one at a time.
 pub fn enqueue_or_start(label: String, cmd: Vec<String>, metadata: Option<Value>) -> EnqueueResult {
+    let turn = lock_turn();
     if any_job_running() {
         let mut q = lock_queue();
         q.push_back(QueuedJob {
@@ -602,7 +623,7 @@ pub fn enqueue_or_start(label: String, cmd: Vec<String>, metadata: Option<Value>
         });
         EnqueueResult::Queued(q.len())
     } else {
-        EnqueueResult::Started(start_command_job(cmd, metadata))
+        EnqueueResult::Started(start_in_turn(&turn, cmd, metadata))
     }
 }
 
@@ -743,6 +764,42 @@ pub fn notify_settled(job: &Value, action_label: &str, notifier: impl Fn(Value))
     notifier(notification_payload(job, action_label));
 }
 
+/// The webhook as a plain web address. Like curl, an address without a scheme
+/// means http. Anything else (`file://`...) is refused.
+fn webhook_url(webhook: &str) -> Result<String, String> {
+    let lower = webhook.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return Ok(webhook.to_string());
+    }
+    if webhook.contains("://") || webhook.starts_with(['-', '@']) {
+        return Err(crate::strings::tr("engine.notify.webhook_not_http").to_string());
+    }
+    Ok(format!("http://{webhook}"))
+}
+
+/// curl arguments for the notice. `-q` first: no curl config file takes part.
+/// The address goes behind `--url`, so it is never read as an option.
+fn webhook_args(webhook: &str, body: &str) -> Result<Vec<String>, String> {
+    let url = webhook_url(webhook)?;
+    let fixed = [
+        "-q",
+        "-sS",
+        "-m",
+        "10",
+        "--proto",
+        "=http,https",
+        "-X",
+        "POST",
+        "-H",
+        "Content-Type: application/json",
+        "--data-raw",
+        body,
+        "--url",
+        &url,
+    ];
+    Ok(fixed.map(str::to_string).to_vec())
+}
+
 /// Real notify-on-settle transport: POST `payload` to
 /// `notify_webhook` via a `curl` subprocess (works with ntfy/Slack/Discord
 /// given the right URL) and/or run `notify_cmd` with the payload in
@@ -756,24 +813,16 @@ fn dispatch_notification(config: &Value, payload: &Value) -> Vec<String> {
         .unwrap_or("")
         .trim();
     if !webhook.is_empty() {
-        let body = payload.to_string();
-        match Command::new("/usr/bin/curl")
-            .args([
-                "-sS",
-                "-m",
-                "10",
-                "-X",
-                "POST",
-                "-H",
-                "Content-Type: application/json",
-                "-d",
-                &body,
-                webhook,
-            ])
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .output()
-        {
+        let sent = webhook_args(webhook, &payload.to_string())
+            .map_err(std::io::Error::other)
+            .and_then(|args| {
+                Command::new("/usr/bin/curl")
+                    .args(args)
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::piped())
+                    .output()
+            });
+        match sent {
             Ok(out) if out.status.success() => {}
             Ok(out) => errors.push(crate::strings::trf(
                 "engine.notify.webhook_failed",
@@ -838,6 +887,14 @@ pub fn keep_awake_argv(cmd: Vec<String>) -> Vec<String> {
 }
 
 pub fn start_command_job(cmd: Vec<String>, metadata: Option<Value>) -> String {
+    start_in_turn(&lock_turn(), cmd, metadata)
+}
+
+fn start_in_turn(
+    _turn: &MutexGuard<'static, ()>,
+    cmd: Vec<String>,
+    metadata: Option<Value>,
+) -> String {
     let job_id = new_job_id();
     {
         static JOB_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -901,6 +958,7 @@ pub fn start_command_job(cmd: Vec<String>, metadata: Option<Value>) -> String {
         let mut child = match child {
             Ok(child) => child,
             Err(err) => {
+                let turn = lock_turn();
                 let mut jobs = lock_jobs();
                 if let Some(job) = jobs.get_mut(&worker_id) {
                     job["status"] = json!("failed");
@@ -910,6 +968,7 @@ pub fn start_command_job(cmd: Vec<String>, metadata: Option<Value>) -> String {
                 if let Some(path) = &snapshot {
                     let _ = crate::undo::mark_settled(path, "failed");
                 }
+                start_next(&turn);
                 return;
             }
         };
@@ -949,6 +1008,9 @@ pub fn start_command_job(cmd: Vec<String>, metadata: Option<Value>) -> String {
         lock_pids().remove(&worker_id);
         let returncode = status.as_ref().ok().and_then(|s| s.code());
         let success = status.map(|s| s.success()).unwrap_or(false);
+        // The next job starts in the same step that ends this one, before the
+        // metadata and the notice, which can take seconds.
+        let turn = lock_turn();
         let job_snapshot = {
             let mut jobs = lock_jobs();
             // Re-insert if the entry vanished (defensive vs pruning/poison recovery)
@@ -982,6 +1044,8 @@ pub fn start_command_job(cmd: Vec<String>, metadata: Option<Value>) -> String {
         if let Some(path) = &snapshot {
             let _ = crate::undo::mark_settled(path, &settled);
         }
+        start_next(&turn);
+        drop(turn);
         if settled == "finished" {
             if let Some(meta) = metadata.as_ref() {
                 if let Some(metadata_path) = write_desktop_metadata(meta, &job_snapshot) {
@@ -1014,19 +1078,6 @@ pub fn start_command_job(cmd: Vec<String>, metadata: Option<Value>) -> String {
                     }
                 }
             });
-        }
-        // Chain the next queued job. Every `lock_jobs()` guard
-        // above is already dropped (each use was scoped to its own block),
-        // so taking the QUEUE lock here cannot deadlock against JOBS — and
-        // `start_command_job` re-locks JOBS itself for the new job, which is
-        // fine since this thread holds neither lock at this point.
-        // R3: after a Detener the queue waits for "Reanudar cola" — a wrong
-        // disk or date usually repeats in the next queued intake.
-        if !queue_paused() {
-            let next = lock_queue().pop_front();
-            if let Some(next) = next {
-                start_command_job(next.cmd, next.metadata);
-            }
         }
     });
     job_id
@@ -1081,12 +1132,10 @@ pub fn queue_paused() -> bool {
 
 /// "Reanudar cola": unpause and, if nothing is running, start the next job.
 pub fn resume_queue() {
+    let turn = lock_turn();
     QUEUE_PAUSED.store(false, Ordering::SeqCst);
     if !any_job_running() {
-        let next = lock_queue().pop_front();
-        if let Some(next) = next {
-            start_command_job(next.cmd, next.metadata);
-        }
+        start_next(&turn);
     }
 }
 
@@ -1095,6 +1144,7 @@ pub fn resume_queue() {
 /// The job settles as `cancelled` and the queue pauses. Idempotent: stopping a
 /// job that already settled is a no-op.
 pub fn stop_job(job_id: &str) -> Result<(), String> {
+    let turn = lock_turn();
     {
         let mut jobs = lock_jobs();
         match jobs.get_mut(job_id) {
@@ -1106,6 +1156,7 @@ pub fn stop_job(job_id: &str) -> Result<(), String> {
         }
     }
     QUEUE_PAUSED.store(true, Ordering::SeqCst);
+    drop(turn);
     let pid = lock_pids().get(job_id).copied();
     if let Some(pid) = pid {
         terminate_process_group(pid);
@@ -1164,6 +1215,62 @@ pub fn engine_job(args: Vec<String>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Answers one request and returns what it received.
+    fn one_request_server() -> (u16, std::thread::JoinHandle<String>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut got = Vec::new();
+            let mut block = [0; 4096];
+            while !String::from_utf8_lossy(&got).contains("\"hola\"") {
+                let n = stream.read(&mut block).unwrap();
+                assert!(n > 0, "the request ended early");
+                got.extend_from_slice(&block[..n]);
+            }
+            let reply = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            stream.write_all(reply.as_bytes()).unwrap();
+            String::from_utf8(got).unwrap()
+        });
+        (port, seen)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_webhook_is_only_ever_a_web_address() {
+        let dir = tempfile::tempdir().unwrap();
+        let secret = dir.path().join("secret.txt");
+        let stolen = dir.path().join("stolen.txt");
+        std::fs::write(&secret, "secret").unwrap();
+        let rc = dir.path().join("rc");
+        let lines = format!(
+            "url = \"file://{}\"\noutput = \"{}\"\n",
+            secret.display(),
+            stolen.display()
+        );
+        std::fs::write(&rc, lines).unwrap();
+        for webhook in [
+            format!("-K{}", rc.display()),
+            format!("@{}", rc.display()),
+            format!("file://{}", secret.display()),
+        ] {
+            let errors = dispatch_notification(&json!({"notify_webhook": webhook}), &json!({}));
+            assert_eq!(errors.len(), 1, "{webhook}: {errors:?}");
+            assert!(!stolen.exists(), "{webhook} wrote a local file");
+        }
+
+        // A good address still works, with and without its scheme.
+        for scheme in ["http://", ""] {
+            let (port, seen) = one_request_server();
+            let webhook = format!("{scheme}127.0.0.1:{port}/aviso");
+            let payload = json!({"message": "hola"});
+            let errors = dispatch_notification(&json!({"notify_webhook": webhook}), &payload);
+            assert_eq!(errors, Vec::<String>::new());
+            assert!(seen.join().unwrap().starts_with("POST /aviso "));
+        }
+    }
 
     #[test]
     fn jobs_lock_recovers_from_poison_instead_of_panicking() {

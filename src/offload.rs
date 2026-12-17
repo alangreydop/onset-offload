@@ -10,8 +10,8 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
 use crate::common::{
-    collect_files, collect_files_strict, multi_hash_file, now_iso_seconds, safe_token, sha256_file,
-    slugify, LinkPolicy, MultiDigest,
+    collect_files, collect_files_strict, multi_hash_file, now_iso_seconds, portable_name,
+    safe_token, sha256_file, slugify, LinkPolicy, MultiDigest,
 };
 use crate::engine::copy::{
     copy_fan_out_multi_resumable, DestinationWriter, LocalWriter, ResumeFrom,
@@ -95,6 +95,40 @@ fn canonicalize_deepest(path: &Path) -> PathBuf {
             _ => return path.to_path_buf(),
         }
     }
+}
+
+/// Refuse a destination root on the card, or a source inside the root: the
+/// offload would write where it reads. A source folder inside a card
+/// (`CARD/DCIM`) protects the whole card, not just that folder.
+pub fn refuse_root_on_source(source: &Path, root: &Path) -> Result<()> {
+    let source_canon = canonicalize_deepest(source);
+    let root_canon = canonicalize_deepest(root);
+    let on_the_card = source_canon
+        .ancestors()
+        .skip(1)
+        .any(|dir| root_canon.starts_with(dir) && has_card_folders(dir));
+    if root_canon.starts_with(&source_canon) || source_canon.starts_with(&root_canon) || on_the_card
+    {
+        return Err(OffloadError(crate::strings::trf(
+            "engine.source_dest_overlap",
+            &[
+                ("source", &source.display().to_string()),
+                ("dest", &root.display().to_string()),
+            ],
+        )));
+    }
+    Ok(())
+}
+
+/// A card by its folders (DCIM, PRIVATE, XDROOT...). Loose clips do not count:
+/// a working disk can have those at the top.
+fn has_card_folders(dir: &Path) -> bool {
+    crate::cardid::identify_card(dir).is_some_and(|id| {
+        Path::new(&id.marker)
+            .components()
+            .next()
+            .is_some_and(|first| dir.join(first).is_dir())
+    })
 }
 
 /// nombre del lock de ingesta por roll-dir. Dotfile a
@@ -220,6 +254,13 @@ pub fn camera_ocf_dir(
     ))
 }
 
+/// The day and the roll must each be one folder: `..` would write elsewhere.
+fn check_roll_place(shootday: &str, roll: &str) -> Result<()> {
+    crate::common::check_folder_name("--shootday", shootday)
+        .and_then(|()| crate::common::check_folder_name("--roll", &safe_token(roll)))
+        .map_err(OffloadError)
+}
+
 pub fn dit_report_dir(layout: &LayoutSpec, root: &Path, shootday: &str) -> PathBuf {
     layout
         .production(root, shootday)
@@ -330,7 +371,7 @@ pub struct IngestRequest {
     pub project: Project,
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct IngestSummary {
     pub copied: usize,
     pub skipped: usize,
@@ -392,6 +433,28 @@ struct RootResult {
     total_bytes: u64,
 }
 
+impl RootResult {
+    /// Turn a file that had passed into a failure: no checksum for it.
+    fn reject(&mut self, rel: &str, reason: &str) {
+        self.checksums.retain(|(_, listed)| listed != rel);
+        for row in &mut self.rows {
+            if row.get("relative_path") != rel || row.get("status") == "failed" {
+                continue;
+            }
+            match row.get("status") {
+                "ok" => {
+                    self.copied -= 1;
+                    self.total_bytes -= row.get("size_bytes").parse::<u64>().unwrap_or(0);
+                }
+                _ => self.skipped -= 1,
+            }
+            self.failed += 1;
+            row.set("status", "failed");
+            row.set("notes", reason);
+        }
+    }
+}
+
 /// Per-file copy result: the manifest row, `Some((digest, relative_path))` when
 /// the file belongs to the roll's checksum set, and the bytes copied.
 type CopyOutcome = (ManifestRow, Option<(MultiDigest, String)>, u64);
@@ -425,13 +488,13 @@ fn incomplete_files(ocf: &Path, expected: &[(String, u64)]) -> (Vec<String>, Vec
         .into_iter()
         .map(|(abs, rel)| {
             let size = std::fs::metadata(&abs).map(|m| m.len()).unwrap_or(0);
-            (rel, size)
+            (portable_name(&rel), size)
         })
         .collect();
     let mut missing = Vec::new();
     let mut mismatch = Vec::new();
     for (rel, size) in expected {
-        match dest.get(rel) {
+        match dest.get(&portable_name(rel)) {
             None => missing.push(rel.clone()),
             Some(actual) if actual != size => mismatch.push(rel.clone()),
             _ => {}
@@ -565,10 +628,9 @@ fn decide_resume(
     if roots.is_empty() {
         return ResumeDecision::Fresh;
     }
-    let has_resume_artifact = roots
-        .iter()
-        .any(|root| root.meta_present || root.part_len.is_some());
-    if !has_resume_artifact {
+    // Without any partial there is nothing to resume and nothing to lose: a
+    // sidecar alone only describes bytes that are no longer there.
+    if roots.iter().all(|root| root.part_len.is_none()) {
         return ResumeDecision::Fresh;
     }
     if no_resume {
@@ -649,8 +711,42 @@ fn verify_resume_prefix(source: &Path, part: &Path, offset: u64) -> std::io::Res
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
+/// Rename without ever replacing an existing file. exFAT and some network disks
+/// have no such operation; there the name is checked first. The gap between the
+/// check and the rename is covered by the ingest lock of the roll.
 fn rename_no_replace(source: &Path, destination: &Path) -> std::io::Result<()> {
+    match rename_exclusive(source, destination) {
+        Err(err) if lacks_exclusive_rename(&err) => rename_if_free(source, destination),
+        result => result,
+    }
+}
+
+fn rename_if_free(source: &Path, destination: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(destination) {
+        Ok(_) => Err(std::io::ErrorKind::AlreadyExists.into()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::rename(source, destination)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+#[cfg(unix)]
+fn lacks_exclusive_rename(err: &std::io::Error) -> bool {
+    // Linux answers EINVAL when the disk does not know the flag.
+    err.raw_os_error().is_some_and(|code| {
+        [libc::ENOTSUP, libc::EOPNOTSUPP, libc::ENOSYS].contains(&code)
+            || (cfg!(target_os = "linux") && code == libc::EINVAL)
+    })
+}
+
+#[cfg(not(unix))]
+fn lacks_exclusive_rename(_: &std::io::Error) -> bool {
+    false
+}
+
+#[cfg(target_os = "macos")]
+fn rename_exclusive(source: &Path, destination: &Path) -> std::io::Result<()> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
 
@@ -668,7 +764,7 @@ fn rename_no_replace(source: &Path, destination: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn rename_no_replace(source: &Path, destination: &Path) -> std::io::Result<()> {
+fn rename_exclusive(source: &Path, destination: &Path) -> std::io::Result<()> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
 
@@ -694,7 +790,7 @@ fn rename_no_replace(source: &Path, destination: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "android")))]
-fn rename_no_replace(source: &Path, destination: &Path) -> std::io::Result<()> {
+fn rename_exclusive(source: &Path, destination: &Path) -> std::io::Result<()> {
     // Windows rename already refuses an existing destination. Other targets
     // remain fail-closed under the same std behavior.
     std::fs::rename(source, destination)
@@ -806,8 +902,27 @@ fn write_resume_meta(dest: &Path, meta: &ResumeMeta) -> std::io::Result<()> {
         .create_new(true)
         .write(true)
         .open(&tmp)
-        .and_then(|mut f| std::io::Write::write_all(&mut f, json.as_bytes()))?;
-    std::fs::rename(&tmp, &path)
+        .and_then(|mut f| std::io::Write::write_all(&mut f, json.as_bytes()))
+        .and_then(|()| std::fs::rename(&tmp, &path))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })
+}
+
+/// Drop what a failed fresh copy left: the partial it wrote itself and its
+/// sidecar. The card still has the file, and a sidecar alone would make the
+/// next try fail. Never for resumed partials, which go to quarantine.
+fn discard_fresh_copy(dest: &Path) {
+    let _ = std::fs::remove_file(part_file_path(dest));
+    let _ = std::fs::remove_file(resume_meta_path(dest));
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Runs between the copy and its verification, with the partial's path.
+    #[allow(clippy::type_complexity)]
+    static BEFORE_VERIFY: std::cell::RefCell<Option<Box<dyn Fn(&Path)>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// Read `source_path` ONCE and fan it out to every root, mirroring the
@@ -968,7 +1083,7 @@ fn fanout_copy_one(
         if let Plan::Write(dest) = plan {
             let built = match &resume_from {
                 Some(r) => LocalWriter::create_resuming_deferred(dest, r.offset),
-                None => LocalWriter::create(dest),
+                None => LocalWriter::create_deferred(dest),
             };
             match built {
                 Ok(writer) => {
@@ -980,9 +1095,18 @@ fn fanout_copy_one(
         }
     }
 
+    // Only what this run created may be discarded below.
+    let fresh_roots = writer_roots.clone();
+
     // Checkpoint every ~32MB so a `kill -9` mid-file has something to resume from
     // next time — wired regardless of whether THIS run is itself a resume.
-    let checkpoint_dests = write_dests.clone();
+    let checkpoint_dests: Vec<PathBuf> = writer_roots
+        .iter()
+        .filter_map(|&i| match &plans[i] {
+            Plan::Write(dest) => Some(dest.clone()),
+            _ => None,
+        })
+        .collect();
     let on_checkpoint = move |offset: u64, state: &HashCheckpoint| {
         let meta = ResumeMeta {
             source_size: size,
@@ -1128,25 +1252,38 @@ fn fanout_copy_one(
                             row.set("notes", format!("{msg}{evidence}"));
                         }
                         Ok(()) => {
-                            let verify_path = if was_resumed {
-                                part_file_path(dest)
-                            } else {
-                                dest.clone()
-                            };
+                            // Still under the partial's name: only a copy that
+                            // matches the card takes the final one.
+                            let verify_path = part_file_path(dest);
+                            #[cfg(test)]
+                            BEFORE_VERIFY.with_borrow(|hook| {
+                                if let Some(hook) = hook {
+                                    hook(&verify_path);
+                                }
+                            });
                             match multi_hash_file(&verify_path) {
                                 Ok(dst_digest) if dst_digest == source_digest => {
-                                    if was_resumed {
-                                        if let Err(err) = rename_no_replace(&verify_path, dest) {
-                                            row.set("status", "failed");
-                                            row.set(
+                                    // `--overwrite` replaces the old file only
+                                    // now, when the new one is known to be good.
+                                    let published = if req.overwrite && !was_resumed {
+                                        std::fs::rename(&verify_path, dest)
+                                    } else {
+                                        rename_no_replace(&verify_path, dest)
+                                    };
+                                    if let Err(err) = published {
+                                        let evidence = if was_resumed {
+                                            quarantine_note(dest)
+                                        } else {
+                                            String::new()
+                                        };
+                                        row.set("status", "failed");
+                                        row.set(
                                             "notes",
                                             format!(
-                                                "RESUME PUBLISH: verificado pero no se pudo publicar sin reemplazar: {err}{}",
-                                                quarantine_note(dest)
+                                                "PUBLISH: verificado pero no se pudo publicar sin reemplazar: {err}{evidence}"
                                             ),
                                         );
-                                            continue;
-                                        }
+                                        continue;
                                     }
                                     row.set("status", "ok");
                                     row.set("copy_finished_at", now_iso_seconds());
@@ -1224,6 +1361,13 @@ fn fanout_copy_one(
             String::new()
         };
         rows[*i].set("notes", format!("{msg}{evidence}"));
+    }
+    if !was_resumed {
+        for &i in &fresh_roots {
+            if let (Plan::Write(dest), true) = (&plans[i], rows[i].get("status") != "ok") {
+                discard_fresh_copy(dest);
+            }
+        }
     }
 
     // One outcome per root, in `roots` order: an ok/skipped row contributes its
@@ -1352,19 +1496,10 @@ pub fn ingest(req: &IngestRequest) -> Result<IngestSummary> {
     // o fuente dentro del árbol de escritura del proyecto) escriben DENTRO
     // de lo que se está leyendo — se rechaza antes de tocar un byte, con
     // rutas canonicalizadas para que un symlink no esconda el solape.
-    let source_canon = canonicalize_deepest(&req.source);
     for root in &roots {
-        let writes_base = canonicalize_deepest(&req.project.layout.production(root, &req.shootday));
-        if writes_base.starts_with(&source_canon) || source_canon.starts_with(&writes_base) {
-            return Err(OffloadError(crate::strings::trf(
-                "engine.source_dest_overlap",
-                &[
-                    ("source", &req.source.display().to_string()),
-                    ("dest", &writes_base.display().to_string()),
-                ],
-            )));
-        }
+        refuse_root_on_source(&req.source, root)?;
     }
+    check_roll_place(&req.shootday, req.roll.as_deref().unwrap_or_default())?;
     // Enumeración fail-closed de la tarjeta (B01): un subárbol ilegible aborta
     // AQUÍ, antes de crear manifests/MHL/OCF, para no sellar un inventario
     // parcial como completo y abrir el Card Release Gate sobre archivos que
@@ -1443,7 +1578,7 @@ pub fn ingest(req: &IngestRequest) -> Result<IngestSummary> {
     let bytes_total: u64 = file_sizes.iter().sum();
     let progress = ProgressEmitter::new(bytes_total, src_files.len());
     let mut expected: Vec<(String, u64)> = Vec::with_capacity(src_files.len());
-    let mut source_digests: Vec<(PathBuf, MultiDigest)> = Vec::new();
+    let mut source_digests: Vec<(String, PathBuf, MultiDigest)> = Vec::new();
     let mut bytes_done_before_file: u64 = 0;
     for (i, (abs, rel)) in src_files.iter().enumerate() {
         let size = file_sizes[i];
@@ -1477,7 +1612,7 @@ pub fn ingest(req: &IngestRequest) -> Result<IngestSummary> {
         }
         if req.verify_source {
             if let Some(digest) = file_digest {
-                source_digests.push((abs.clone(), digest));
+                source_digests.push((rel.clone(), abs.clone(), digest));
             }
         }
         bytes_done_before_file += size;
@@ -1494,6 +1629,18 @@ pub fn ingest(req: &IngestRequest) -> Result<IngestSummary> {
         },
         ..Default::default()
     };
+    // Optional independent source re-read, BEFORE anything is recorded: a file
+    // the card does not return the same way twice gets no checksum, so a later
+    // `offload verify` cannot call it good.
+    let mut unstable: Option<OffloadError> = None;
+    for (rel, source, digest) in &source_digests {
+        if let Err(err) = reverify_source(source, digest) {
+            for result in &mut results {
+                result.reject(rel, &err.0);
+            }
+            unstable.get_or_insert(err);
+        }
+    }
     for result in &results {
         summary
             .manifests
@@ -1502,6 +1649,10 @@ pub fn ingest(req: &IngestRequest) -> Result<IngestSummary> {
         summary.skipped += result.skipped;
         summary.failed += result.failed;
         summary.total_bytes += result.total_bytes;
+    }
+
+    if let Some(err) = unstable {
+        return Err(err);
     }
 
     // Integrity gates run only when the copy loop itself reported no failures, so
@@ -1539,14 +1690,6 @@ pub fn ingest(req: &IngestRequest) -> Result<IngestSummary> {
                         ("detail", &detail.join(", ")),
                     ],
                 )));
-            }
-        }
-        // Optional independent source re-read: confirm the card still hashes the
-        // same after the copy (catches a degrading reader). One re-read per file,
-        // compared to the digest captured during the single copy-pass read.
-        if req.verify_source {
-            for (source, digest) in &source_digests {
-                reverify_source(source, digest)?;
             }
         }
     }
@@ -1624,6 +1767,7 @@ pub fn restore(req: &RestoreRequest) -> Result<RestoreSummary> {
             "solo --layout netflix-fi esta soportado en el restore Rust".into(),
         ));
     }
+    check_roll_place(&req.shootday, &req.roll)?;
 
     let source_verify = match verify(
         &req.project.layout,
@@ -1822,6 +1966,8 @@ pub fn verify(
             outcome.mismatch += 1;
         }
     }
+    let listed: std::collections::BTreeSet<String> =
+        expected.keys().map(|rel| portable_name(rel)).collect();
     // Extras: media in the roll that no checksum file listed. The `ascmhl/` dir
     // holds the MHL (never in the internal checksum) and is excluded; system junk
     // is dropped by collect_files_strict. Wave 2: strict walker rejects symlinks.
@@ -1831,7 +1977,7 @@ pub fn verify(
         &["ascmhl"],
         crate::common::LinkPolicy::RejectAll,
     )? {
-        if !expected.contains_key(&rel) {
+        if !listed.contains(&portable_name(&rel)) {
             println!("EXTRA    {rel}");
             outcome.extra += 1;
         }
@@ -2023,6 +2169,159 @@ mod tests {
         assert_eq!(moved, second);
         assert_eq!(std::fs::read(first).unwrap(), b"old evidence");
         assert_eq!(std::fs::read(second).unwrap(), b"new evidence");
+    }
+
+    /// One WAV on a card, offloaded with `--verify-source`.
+    fn one_file_request(dir: &Path, overwrite: bool) -> IngestRequest {
+        let source = dir.join("card");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(source.join("T01.WAV"), b"good take").unwrap();
+        IngestRequest {
+            root: dir.join("dest"),
+            root2: None,
+            shootday: "20260612_EP101_Day02_MU".into(),
+            camera: "SOUND".into(),
+            roll: Some("S001".into()),
+            source,
+            layout: "netflix-fi".into(),
+            media_kind: "sound".into(),
+            dry_run: false,
+            overwrite,
+            parallel_destinations: false,
+            verify_source: true,
+            no_resume: false,
+            project: Default::default(),
+        }
+    }
+
+    fn one_file_roll(req: &IngestRequest) -> PathBuf {
+        let layout = &req.project.layout;
+        camera_ocf_dir(
+            layout,
+            &req.root,
+            &req.shootday,
+            "netflix-fi",
+            Some("S001"),
+            "sound",
+        )
+        .unwrap()
+    }
+
+    /// Run `ingest` with `change` applied between the copy and its check.
+    fn ingest_changing(
+        req: &IngestRequest,
+        change: impl Fn(&Path) + 'static,
+    ) -> Result<IngestSummary> {
+        BEFORE_VERIFY.set(Some(Box::new(change)));
+        let result = ingest(req);
+        BEFORE_VERIFY.set(None);
+        result
+    }
+
+    #[test]
+    fn a_copy_that_fails_its_check_never_gets_the_final_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let req = one_file_request(dir.path(), false);
+        let summary = ingest_changing(&req, |part| std::fs::write(part, b"bad! take").unwrap());
+        assert_eq!(summary.unwrap().failed, 1);
+        let roll = one_file_roll(&req);
+        assert_eq!(
+            collect_files(&roll, false, &[]).len(),
+            0,
+            "left in {roll:?}"
+        );
+
+        assert_eq!(ingest(&req).unwrap().copied, 1, "the next try must work");
+        assert_eq!(std::fs::read(roll.join("T01.WAV")).unwrap(), b"good take");
+    }
+
+    #[test]
+    fn overwrite_keeps_the_old_file_until_the_new_one_is_good() {
+        let dir = tempfile::tempdir().unwrap();
+        let req = one_file_request(dir.path(), true);
+        let clip = one_file_roll(&req).join("T01.WAV");
+        std::fs::create_dir_all(clip.parent().unwrap()).unwrap();
+        std::fs::write(&clip, b"older take").unwrap();
+
+        let summary = ingest_changing(&req, |part| std::fs::write(part, b"bad! take").unwrap());
+        assert_eq!(summary.unwrap().failed, 1);
+        assert_eq!(std::fs::read(&clip).unwrap(), b"older take");
+
+        assert_eq!(ingest(&req).unwrap().copied, 1);
+        assert_eq!(std::fs::read(&clip).unwrap(), b"good take");
+    }
+
+    #[test]
+    fn a_file_the_card_reads_differently_twice_gets_no_checksum() {
+        let dir = tempfile::tempdir().unwrap();
+        let req = one_file_request(dir.path(), false);
+        std::fs::write(req.source.join("T02.WAV"), b"steady take").unwrap();
+        let unstable = req.source.join("T01.WAV");
+        let err = ingest_changing(&req, move |part| {
+            if part.ends_with("T01.WAV.onsetpart") {
+                std::fs::write(&unstable, b"else take").unwrap();
+            }
+        })
+        .unwrap_err();
+        assert!(err.0.contains("T01.WAV"), "{err}");
+
+        let checked = verify(
+            &req.project.layout,
+            &req.root,
+            &req.shootday,
+            "S001",
+            "sound",
+        )
+        .unwrap();
+        assert_eq!((checked.ok, checked.extra), (1, 1));
+        let dit = dit_report_dir(&req.project.layout, &req.root, &req.shootday);
+        let manifest = std::fs::read_dir(dit)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.extension().is_some_and(|ext| ext == "csv"))
+            .unwrap();
+        let manifest = std::fs::read_to_string(manifest).unwrap();
+        assert!(manifest.contains("SOURCE READ UNSTABLE"), "{manifest}");
+    }
+
+    #[test]
+    fn a_sidecar_without_its_partial_does_not_block_a_new_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let req = one_file_request(dir.path(), false);
+        let clip = one_file_roll(&req).join("T01.WAV");
+        std::fs::create_dir_all(clip.parent().unwrap()).unwrap();
+        std::fs::write(resume_meta_path(&clip), b"{}").unwrap();
+
+        assert_eq!(ingest(&req).unwrap().copied, 1);
+        assert!(!resume_meta_path(&clip).exists());
+    }
+
+    #[test]
+    fn accents_split_by_the_disk_are_not_a_missing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("Toma\u{301}s.WAV"), b"take").unwrap();
+        let expected = [("Tom\u{e1}s.WAV".to_string(), 4)];
+        assert_eq!(incomplete_files(dir.path(), &expected), (vec![], vec![]));
+        std::fs::write(dir.path().join("In\u{e9}s.WAV"), b"take").unwrap();
+        let expected = [("Ine\u{301}s.WAV".to_string(), 4)];
+        assert_eq!(incomplete_files(dir.path(), &expected), (vec![], vec![]));
+        let expected = [("Tom\u{e1}s.WAV".to_string(), 5)];
+        assert_eq!(incomplete_files(dir.path(), &expected).1.len(), 1);
+    }
+
+    /// The path used on exFAT, which has no exclusive rename.
+    #[test]
+    fn publishing_without_exclusive_rename_still_refuses_to_replace() {
+        let dir = tempfile::tempdir().unwrap();
+        let (part, dest) = (dir.path().join("c.onsetpart"), dir.path().join("c"));
+        std::fs::write(&part, b"new").unwrap();
+        std::fs::write(&dest, b"old").unwrap();
+        let err = rename_if_free(&part, &dest).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&dest).unwrap(), b"old");
+        std::fs::remove_file(&dest).unwrap();
+        rename_if_free(&part, &dest).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"new");
     }
 
     #[test]

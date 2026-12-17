@@ -730,6 +730,13 @@ fn generate_profile(
 }
 
 pub fn build_proxies(req: &ProxyRequest) -> Result<ProxyResult, String> {
+    for (field, value) in [
+        ("--shootday", req.shootday.clone()),
+        ("--camera", safe_token_or_untitled(&req.camera)),
+        ("--roll", safe_token_or_untitled(&req.roll)),
+    ] {
+        crate::common::check_folder_name(field, &value)?;
+    }
     let source = default_source(req);
     if !source.is_dir() {
         return Err(crate::strings::trf(

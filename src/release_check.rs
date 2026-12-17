@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::ascmhl::{mhl_path, ASC_NS};
-use crate::common::{collect_files_strict, day_group_slugs, LinkPolicy};
+use crate::common::{collect_files_strict, day_group_slugs, portable_name, LinkPolicy};
 use crate::project::LayoutSpec;
 use crate::strings::trf;
 use crate::workflow::{production_roll_dir, report_dir, validate_report};
@@ -420,12 +420,6 @@ pub struct Card<'a> {
     pub media_kind: &'a str,
 }
 
-/// Same spelling for names that a disk may store with accents split (HFS+).
-fn portable(rel: &str) -> String {
-    use unicode_normalization::UnicodeNormalization;
-    rel.nfc().collect()
-}
-
 /// MD5 recorded for each file of a roll: the same record `rehash_roll` checks.
 fn recorded_md5(
     layout: &LayoutSpec,
@@ -440,7 +434,7 @@ fn recorded_md5(
         return Ok(crate::ascmhl::read_mhl(&mhl)
             .map_err(|e| e.to_string())?
             .into_iter()
-            .map(|entry| (portable(&entry.relative_path), entry.md5))
+            .map(|entry| (portable_name(&entry.relative_path), entry.md5))
             .collect());
     }
     let path = crate::offload::checksum_path(layout, root, slug, roll, "md5");
@@ -449,7 +443,7 @@ fn recorded_md5(
         .lines()
         .filter(|line| !line.starts_with('#'))
         .filter_map(|line| line.split_once("  "))
-        .map(|(md5, rel)| (portable(rel), md5.to_lowercase()))
+        .map(|(md5, rel)| (portable_name(rel), md5.to_lowercase()))
         .collect())
 }
 
@@ -486,7 +480,7 @@ pub fn find_card_copy(
         }
     }
     for (path, rel) in &files {
-        let rel_key = portable(rel);
+        let rel_key = portable_name(rel);
         candidates.retain(|(_, records)| records.iter().all(|r| r.contains_key(&rel_key)));
         if !candidates.is_empty() {
             let md5 = crate::common::md5_file(path)

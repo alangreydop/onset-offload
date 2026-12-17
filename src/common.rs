@@ -56,6 +56,39 @@ pub fn safe_token(text: &str) -> String {
     collapse_token(out)
 }
 
+/// Same spelling for names that a disk may store with accents split (HFS+, exFAT).
+/// Only for comparing: the name on disk is never changed.
+pub fn portable_name(rel: &str) -> String {
+    rel.nfc().collect()
+}
+
+/// Can `text` be part of a folder name without leading to another folder?
+pub fn stays_in_folder(text: &str) -> bool {
+    !text.contains(['/', '\\', '\0'])
+}
+
+/// Refuse a value that would not be exactly one folder under its parent: empty,
+/// `.`, `..`, a path, or a Windows drive.
+pub fn check_folder_name(field: &str, value: &str) -> Result<(), String> {
+    use std::path::Component;
+    let mut parts = Path::new(value).components();
+    let one = matches!(
+        (parts.next(), parts.next()),
+        (Some(Component::Normal(_)), None)
+    );
+    if one && stays_in_folder(value) {
+        return Ok(());
+    }
+    Err(bad_folder_name(field, value))
+}
+
+pub fn bad_folder_name(field: &str, value: &str) -> String {
+    crate::strings::trf(
+        "engine.bad_folder_name",
+        &[("field", field), ("value", value)],
+    )
+}
+
 /// `safe_token` variant that never returns empty.
 pub fn safe_token_or_untitled(text: &str) -> String {
     let token = safe_token(text);

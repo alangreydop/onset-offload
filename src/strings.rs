@@ -492,6 +492,10 @@ pub static ES: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| 
             "otra ingesta esta copiando este roll ahora mismo (PID {pid}): {path}. Espera a que termine; si es un resto de un crash, borra ese archivo.",
         ),
         (
+            "engine.bad_folder_name",
+            "{field} no puede ser «{value}»: tiene que ser un nombre de carpeta, sin barras y distinto de . y ..",
+        ),
+        (
             "engine.source_dest_overlap",
             "fuente y destino se solapan: {source} <-> {dest}. Elige un destino fuera de la tarjeta/fuente.",
         ),
@@ -543,6 +547,10 @@ pub static ES: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| 
         ("queue.resume", "Reanudar cola"),
         ("queue.resumed", "Cola reanudada"),
         ("engine.notify.webhook_failed", "aviso (webhook) fallo: {err}"),
+        (
+            "engine.notify.webhook_not_http",
+            "la dirección tiene que empezar por http:// o https://",
+        ),
         ("engine.notify.command_failed", "aviso (comando) fallo: {err}"),
         ("engine.release.falta", "FALTA: {finding}"),
         ("engine.release.aviso", "AVISO: {aviso}"),
@@ -1024,6 +1032,10 @@ pub static EN: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| 
             "another ingest is copying this roll right now (PID {pid}): {path}. Wait for it to finish; if it is a leftover from a crash, delete that file.",
         ),
         (
+            "engine.bad_folder_name",
+            "{field} cannot be \"{value}\": it must be a folder name, with no slashes, and not . or ..",
+        ),
+        (
             "engine.source_dest_overlap",
             "source and destination overlap: {source} <-> {dest}. Pick a destination outside the card/source.",
         ),
@@ -1071,6 +1083,10 @@ pub static EN: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| 
         (
             "engine.notify.webhook_failed",
             "notification (webhook) failed: {err}",
+        ),
+        (
+            "engine.notify.webhook_not_http",
+            "the address must start with http:// or https://",
         ),
         (
             "engine.notify.command_failed",
