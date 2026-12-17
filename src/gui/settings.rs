@@ -54,11 +54,17 @@ impl NativeApp {
                     self.presets = presets().as_array().cloned().unwrap_or_default();
                     self.config["preset"] = preset["id"].clone();
                     self.save_current_config();
-                    self.status = trf("journal.preset_saved", &[("label", &label)]);
+                    self.set_status(
+                        StatusTone::Idle,
+                        trf("journal.preset_saved", &[("label", &label)]),
+                    );
                     self.preset_prompt = None;
                 }
                 Err(err) => {
-                    self.status = trf("journal.preset_save_failed", &[("err", &err.to_string())])
+                    self.set_status(
+                        StatusTone::Fail,
+                        trf("journal.preset_save_failed", &[("err", &err.to_string())]),
+                    );
                 }
             }
         } else {
@@ -68,7 +74,7 @@ impl NativeApp {
 
     pub(crate) fn identity_field(&mut self, ui: &mut egui::Ui, label: &str, key: &'static str) {
         ui.vertical(|ui| {
-            ui.label(RichText::new(label).size(11.0).color(MUTED()));
+            ui.label(RichText::new(label).size(12.0).color(MUTED()));
             ui.add_space(4.0);
             let mut value = self.text_value(key);
             ui.add(
@@ -85,7 +91,7 @@ impl NativeApp {
     /// Unidad field: MU|DU segmented, plus the current value as a third
     /// segment if it's neither (never silently clobbers a custom unit).
     pub(crate) fn unit_field(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new(tr("identity.unit")).size(11.0).color(MUTED()));
+        ui.label(RichText::new(tr("identity.unit")).size(12.0).color(MUTED()));
         ui.add_space(4.0);
         let unit = self.text_value("unit");
         let options: Vec<&str> = if unit == "MU" || unit == "DU" || unit.is_empty() {
@@ -128,14 +134,17 @@ impl NativeApp {
             if let Some(operator) = crate::server::detect::operator_from_camera(&chosen) {
                 self.set_text_field("operator", operator, false);
             }
-            self.status = trf("identity.camera_status", &[("camera", &chosen)]);
+            self.set_status(
+                StatusTone::Idle,
+                trf("identity.camera_status", &[("camera", &chosen)]),
+            );
         }
     }
 
     pub(crate) fn media_kind_field(&mut self, ui: &mut egui::Ui) {
         ui.label(
             RichText::new(tr("identity.media_kind"))
-                .size(11.0)
+                .size(12.0)
                 .color(MUTED()),
         );
         ui.add_space(4.0);
@@ -173,7 +182,7 @@ impl NativeApp {
     }
 
     pub(crate) fn proxy_field(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Proxy").size(11.0).color(MUTED()));
+        ui.label(RichText::new("Proxy").size(12.0).color(MUTED()));
         ui.add_space(4.0);
         let profile = self.text_value("proxy_profile");
         let mut chosen = profile.clone();
@@ -225,7 +234,7 @@ impl NativeApp {
     }
 
     pub(crate) fn roll_row(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new(tr("identity.roll")).size(11.0).color(MUTED()));
+        ui.label(RichText::new(tr("identity.roll")).size(12.0).color(MUTED()));
         ui.add_space(4.0);
         let roll = self.text_value("roll");
         let auto_on = roll.eq_ignore_ascii_case("auto") || roll.is_empty();
@@ -273,7 +282,7 @@ impl NativeApp {
     pub(crate) fn appearance_row(&mut self, ui: &mut egui::Ui) {
         ui.label(
             RichText::new(tr("appearance.label"))
-                .size(11.0)
+                .size(12.0)
                 .color(MUTED()),
         );
         ui.add_space(4.0);
@@ -374,7 +383,10 @@ impl NativeApp {
                     let on = self.bool_value(key);
                     if switch_toggle(ui, key, on) {
                         self.set_bool_value(key, !on);
-                        self.status = trf("status.config_changed", &[("label", label)]);
+                        self.set_status(
+                            StatusTone::Idle,
+                            trf("status.config_changed", &[("label", label)]),
+                        );
                     }
                 });
             })
@@ -384,7 +396,7 @@ impl NativeApp {
         ui.add_space(10.0);
         ui.label(
             RichText::new(tr("switch.webhook_label"))
-                .size(11.0)
+                .size(12.0)
                 .color(MUTED()),
         );
         ui.add_space(4.0);
@@ -788,7 +800,7 @@ impl NativeApp {
                             ui.add_space(8.0);
                             ui.label(
                                 RichText::new(tr("wizard.dailies_look_label"))
-                                    .size(11.0)
+                                    .size(12.0)
                                     .color(MUTED()),
                             );
                             ui.add_space(4.0);
@@ -816,7 +828,7 @@ impl NativeApp {
                             ui.add_space(SPACE_2);
                             ui.label(
                                 RichText::new(tr("wizard.camera_roster_label"))
-                                    .size(11.0)
+                                    .size(12.0)
                                     .color(MUTED()),
                             );
                             ui.add_space(4.0);
@@ -889,14 +901,17 @@ impl NativeApp {
                 });
             });
         if save_clicked {
-            self.status = match self.project_form.save() {
-                Ok(()) => tr("status.project_saved").to_string(),
-                Err(err) => trf("status.project_save_failed", &[("err", &err.to_string())]),
-            };
+            match self.project_form.save() {
+                Ok(()) => self.set_status(StatusTone::Idle, tr("status.project_saved")),
+                Err(err) => self.set_status(
+                    StatusTone::Fail,
+                    trf("status.project_save_failed", &[("err", &err.to_string())]),
+                ),
+            }
         }
         if reload_clicked {
             self.project_form = ProjectForm::load();
-            self.status = tr("status.project_reloaded").to_string();
+            self.set_status(StatusTone::Idle, tr("status.project_reloaded"));
         }
         if pick_lut_clicked {
             self.pick_lut_file();

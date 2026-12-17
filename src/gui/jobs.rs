@@ -37,6 +37,62 @@ impl NativeApp {
         self.refresh_release_gate_clear();
     }
 
+    /// Turn the runner's word for a job into what the window says about it. The
+    /// runner's words are the same in every language.
+    pub(crate) fn apply_job_status(&mut self, status: &str, job_id: &str) {
+        let ingest = matches!(self.current_job_action, Some(NativeAction::Ingest));
+        let (tone, text) = match status {
+            "running" => (
+                StatusTone::Running,
+                trf("job.status_running", &[("job_id", job_id)]),
+            ),
+            "finished" => (StatusTone::Ok, tr("job.status_done").to_string()),
+            "failed" => (StatusTone::Fail, tr("job.status_failed").to_string()),
+            "cancelled" => (StatusTone::Warn, tr("job.status_cancelled").to_string()),
+            // The result is unknown: never present that as a good end.
+            "missing" => (StatusTone::Fail, tr("job.status_missing").to_string()),
+            other => (
+                StatusTone::Warn,
+                trf("job.status_other", &[("other", other)]),
+            ),
+        };
+        self.set_status(tone, text);
+        if ingest {
+            match status {
+                "failed" | "missing" => {
+                    let reason = failure_text(&self.log);
+                    let hint = log_hint(&self.log);
+                    self.ingest_outcome = Some(IngestOutcome::Failed { reason, hint });
+                }
+                "cancelled" => self.ingest_outcome = Some(IngestOutcome::Stopped),
+                "finished" => self.ingest_outcome = None,
+                _ => {}
+            }
+        } else if self.current_job_action.is_none() && status == "finished" {
+            // An undo that worked leaves nothing pending.
+            self.ingest_outcome = None;
+        }
+    }
+
+    /// Show a queued ingest that the runner started on its own.
+    pub(crate) fn attach_queued_ingest(&mut self, id: String) {
+        if self.ingest_failed() {
+            // The next card takes over the screen: keep the failed one in
+            // sight.
+            self.failed_before = Some(
+                self.failed_source
+                    .clone()
+                    .unwrap_or_else(|| tr("label.card_fallback").to_string()),
+            );
+        }
+        self.ingest_outcome = None;
+        self.released = false;
+        self.copy_verified = false;
+        self.current_job_id = Some(id);
+        self.current_job_action = Some(NativeAction::Ingest);
+        self.log.clear();
+    }
+
     pub(crate) fn poll_job_if_due(&mut self) {
         // Keep or Undo comes first: attaching to the next queued job here
         // would let the undo take its place on the job card.
@@ -54,11 +110,7 @@ impl NativeApp {
             let Some(id) = running_job_id() else {
                 return;
             };
-            self.released = false;
-            self.copy_verified = false;
-            self.current_job_id = Some(id);
-            self.current_job_action = Some(NativeAction::Ingest);
-            self.log.clear();
+            self.attach_queued_ingest(id);
         }
         let Some(job_id) = self.current_job_id.clone() else {
             return;
@@ -83,14 +135,7 @@ impl NativeApp {
             .get("status")
             .and_then(Value::as_str)
             .unwrap_or("running");
-        self.status = match status {
-            "running" => trf("job.status_running", &[("job_id", &job_id)]),
-            "finished" => tr("job.status_done").to_string(),
-            "failed" => tr("job.status_failed").to_string(),
-            "cancelled" => tr("job.status_cancelled").to_string(),
-            "missing" => tr("job.status_missing").to_string(),
-            other => trf("job.status_other", &[("other", other)]),
-        };
+        self.apply_job_status(status, &job_id);
         if status != "running" {
             // R6: a stopped or failed intake offers Keep / Undo once it has
             // settled (the runner already recorded how it ended).
@@ -102,6 +147,13 @@ impl NativeApp {
                     .map(std::path::PathBuf::from)
             })
             .flatten();
+            if self.ingest_failed() {
+                self.failed_source = job
+                    .get("metadata")
+                    .and_then(|meta| meta.get("source"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+            }
             // P1.7: only a genuinely verified copy may unlock release —
             // ReleaseCheck is informational-only (AGENTS.md) and must never
             // flip this by itself. See `job_marks_copy_verified` doc.
@@ -121,6 +173,8 @@ impl NativeApp {
                     .unwrap_or(false);
                 if launch_matches {
                     self.copy_verified = true;
+                    // Checked again against the card, and it matches.
+                    self.ingest_outcome = None;
                     // B05: la verificación queda ligada a la identidad EXACTA
                     // de esta ingesta (fuente/roots/cámara/roll/jornada).
                     self.verified_identity = current_identity.ok();
@@ -152,7 +206,10 @@ impl NativeApp {
         match save_config(&self.config) {
             Ok(()) => true,
             Err(err) => {
-                self.status = trf("error.save_config_failed", &[("err", &err.to_string())]);
+                self.set_status(
+                    StatusTone::Fail,
+                    trf("error.save_config_failed", &[("err", &err.to_string())]),
+                );
                 false
             }
         }
@@ -188,6 +245,10 @@ impl NativeApp {
     }
 
     pub(crate) fn assign_path(&mut self, field: &str, path: &str) {
+        // Another card, another story. Choosing the same one again is not.
+        if field == "source" && self.text_value("source") != path {
+            self.ingest_outcome = None;
+        }
         self.config = match field {
             "source" => {
                 assign_source_for(self.config.clone(), path, &self.project_form.camera_list())
@@ -201,12 +262,13 @@ impl NativeApp {
         self.released = false;
         self.copy_verified = false;
         self.maybe_invalidate_plan();
-        self.status = match field {
-            "source" => tr("status.source_assigned").to_string(),
-            "root" => tr("status.primary_assigned").to_string(),
-            "root2" => tr("status.backup_assigned").to_string(),
-            _ => tr("status.path_assigned").to_string(),
+        let text = match field {
+            "source" => tr("status.source_assigned"),
+            "root" => tr("status.primary_assigned"),
+            "root2" => tr("status.backup_assigned"),
+            _ => tr("status.path_assigned"),
         };
+        self.set_status(StatusTone::Idle, text);
     }
 
     pub(crate) fn clear_path(&mut self, field: &str) {
@@ -219,12 +281,17 @@ impl NativeApp {
         self.released = false;
         self.copy_verified = false;
         self.maybe_invalidate_plan();
-        self.status = match field {
-            "source" => tr("status.source_cleared").to_string(),
-            "root" => tr("status.primary_cleared").to_string(),
-            "root2" => tr("status.backup_cleared").to_string(),
-            _ => tr("status.path_cleared").to_string(),
+        if field == "source" {
+            // Another card, another story.
+            self.ingest_outcome = None;
+        }
+        let text = match field {
+            "source" => tr("status.source_cleared"),
+            "root" => tr("status.primary_cleared"),
+            "root2" => tr("status.backup_cleared"),
+            _ => tr("status.path_cleared"),
         };
+        self.set_status(StatusTone::Idle, text);
     }
 
     pub(crate) fn run_action(&mut self, action: NativeAction) {
@@ -237,11 +304,12 @@ impl NativeApp {
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
-                self.status = if result.get("ok").and_then(Value::as_bool) == Some(true) {
-                    format!("{} {}", action.label(), tr("status.ok_suffix"))
+                let (tone, suffix) = if result.get("ok").and_then(Value::as_bool) == Some(true) {
+                    (StatusTone::Ok, "status.ok_suffix")
                 } else {
-                    format!("{} {}", action.label(), tr("status.failed_suffix"))
+                    (StatusTone::Fail, "status.failed_suffix")
                 };
+                self.set_status(tone, format!("{} {}", action.label(), tr(suffix)));
             }
             NativeAction::Plan => {
                 let result = plan_response(&self.config);
@@ -250,14 +318,14 @@ impl NativeApp {
                     let raw_plan = result.get("plan").unwrap_or(&empty_plan);
                     self.current_plan = Plan::from_value(raw_plan);
                     if self.current_plan.is_some() {
-                        self.status = tr("status.plan_computed").to_string();
+                        self.set_status(StatusTone::Idle, tr("status.plan_computed"));
                     } else {
                         self.log = result
                             .get("output")
                             .and_then(Value::as_str)
                             .unwrap_or("")
                             .to_string();
-                        self.status = tr("status.plan_failed").to_string();
+                        self.set_status(StatusTone::Fail, tr("status.plan_failed"));
                     }
                 } else {
                     self.current_plan = None;
@@ -266,12 +334,12 @@ impl NativeApp {
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .to_string();
-                    self.status = tr("status.plan_failed").to_string();
+                    self.set_status(StatusTone::Fail, tr("status.plan_failed"));
                 }
             }
             NativeAction::Ingest => {
                 if !ingest_policy(confirm_ingest) {
-                    self.status = tr("status.ingest_cancelled").to_string();
+                    self.set_status(StatusTone::Idle, tr("status.ingest_cancelled"));
                     return;
                 }
                 // The cmd is frozen NOW: if this ends up queued
@@ -296,13 +364,21 @@ impl NativeApp {
                         self.launch_identity = launch_identity;
                         self.current_job_id = Some(job_id.clone());
                         self.current_job_action = Some(action);
-                        self.status = trf("status.ingest_launched", &[("job_id", &job_id)]);
+                        self.ingest_outcome = None;
+                        self.failed_before = None;
+                        self.set_status(
+                            StatusTone::Running,
+                            trf("status.ingest_launched", &[("job_id", &job_id)]),
+                        );
                         self.log.clear();
                     }
                     EnqueueResult::Queued(position) => {
-                        self.status = trf(
-                            "status.ingest_queued",
-                            &[("position", &position.to_string())],
+                        self.set_status(
+                            StatusTone::Running,
+                            trf(
+                                "status.ingest_queued",
+                                &[("position", &position.to_string())],
+                            ),
                         );
                     }
                 }
@@ -329,10 +405,13 @@ impl NativeApp {
                 }
                 self.current_job_id = Some(job_id.clone());
                 self.current_job_action = Some(action);
-                self.status = format!(
-                    "{} {}",
-                    action.label(),
-                    trf("status.launched_suffix", &[("job_id", &job_id)])
+                self.set_status(
+                    StatusTone::Running,
+                    format!(
+                        "{} {}",
+                        action.label(),
+                        trf("status.launched_suffix", &[("job_id", &job_id)])
+                    ),
                 );
                 self.log.clear();
             }

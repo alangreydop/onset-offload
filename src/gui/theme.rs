@@ -5,6 +5,7 @@
 #![cfg_attr(test, allow(dead_code))]
 
 use super::*;
+#[cfg(not(test))]
 use std::sync::atomic::{AtomicU8, Ordering};
 
 pub(crate) const VISUAL_SYSTEM_ID: &str = "onset-offload-native-consola-redesign-2026-07";
@@ -23,8 +24,26 @@ pub(crate) enum Theme {
     Light,
 }
 
+#[cfg(not(test))]
 static CURRENT_THEME: AtomicU8 = AtomicU8::new(0); // 0 = Dark, 1 = Light
 
+// Tests run in parallel: one that switches the theme must not repaint others.
+#[cfg(test)]
+thread_local! {
+    static TEST_THEME: std::cell::Cell<Theme> = const { std::cell::Cell::new(Theme::Dark) };
+}
+
+#[cfg(test)]
+pub(crate) fn current_theme() -> Theme {
+    TEST_THEME.get()
+}
+
+#[cfg(test)]
+pub(crate) fn set_current_theme(theme: Theme) {
+    TEST_THEME.set(theme);
+}
+
+#[cfg(not(test))]
 pub(crate) fn current_theme() -> Theme {
     match CURRENT_THEME.load(Ordering::Relaxed) {
         1 => Theme::Light,
@@ -32,6 +51,7 @@ pub(crate) fn current_theme() -> Theme {
     }
 }
 
+#[cfg(not(test))]
 pub(crate) fn set_current_theme(theme: Theme) {
     CURRENT_THEME.store(if theme == Theme::Light { 1 } else { 0 }, Ordering::Relaxed);
 }
@@ -173,6 +193,33 @@ pub(crate) fn FAIL() -> Color32 {
         Theme::Light => Color32::from_rgb(0xff, 0x3b, 0x30),
     }
 }
+/// The shade of a semantic colour to WRITE with. The system colours are made
+/// for fills: as small text on their own tint, green and orange stay near 2:1
+/// on the light theme, where 4.5:1 is the minimum to be readable. Anything
+/// that is not one of the four semantic colours comes back untouched.
+pub(crate) fn ink(color: Color32) -> Color32 {
+    let dark = current_theme() == Theme::Dark;
+    if color == ACCENT() {
+        if dark {
+            Color32::from_rgb(0x4d, 0xa6, 0xff)
+        } else {
+            Color32::from_rgb(0x00, 0x55, 0xb3)
+        }
+    } else if color == FAIL() {
+        if dark {
+            Color32::from_rgb(0xff, 0x7a, 0x70)
+        } else {
+            Color32::from_rgb(0xb4, 0x1f, 0x16)
+        }
+    } else if color == OK() && !dark {
+        Color32::from_rgb(0x12, 0x66, 0x2b)
+    } else if color == WARN() && !dark {
+        Color32::from_rgb(0x85, 0x47, 0x00)
+    } else {
+        color
+    }
+}
+
 /// System colors carry meaning (accent=activo/primario, ok=verificado/backup,
 /// warn=aviso, fail=el color más importante) — never repurposed for decoration.
 /// Hairline base alpha, dark mode: rgba(255,255,255,.07). Light mode uses a
@@ -235,7 +282,7 @@ pub(crate) fn sf_text(text: impl Into<String>, size: f32, weight: u16, color: Co
     RichText::new(text.into())
         .size(size)
         .family(weight_family(weight))
-        .color(color)
+        .color(ink(color))
 }
 
 pub(crate) fn configure_style(ctx: &egui::Context) {
@@ -293,7 +340,7 @@ pub(crate) fn configure_style(ctx: &egui::Context) {
     );
     style.text_styles.insert(
         egui::TextStyle::Button,
-        egui::FontId::new(12.5, egui::FontFamily::Proportional),
+        egui::FontId::new(13.0, egui::FontFamily::Proportional),
     );
     style.text_styles.insert(
         egui::TextStyle::Monospace,

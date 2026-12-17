@@ -604,9 +604,10 @@ fn operation_column_and_status_machinery_match_es_table() {
         ("hero.ingest_next_roll", "Ingestar Siguiente Roll"),
         ("hero.queue_after_current", "Se copiará tras terminar la cola ({queued} en espera)"),
         ("hero.queue_after_job", "Se copiará al terminar el job actual"),
-        ("hero.reconnect_hint", "Reconecta el destino y vuelve a intentar"),
+        ("hero.retry_hint", "El volcado no terminó bien. No formatees la tarjeta."),
         ("hero.retry_ingest", "Reintentar Ingesta"),
-        ("hero.roll_verified", "{roll} verificado en 2 destinos"),
+        ("hero.verified_on_two", "Verificado en 2 destinos"),
+        ("hero.verified_on_one", "Verificado en 1 destino"),
         ("job.status_done", "Trabajo terminado"),
         ("job.status_failed", "Trabajo fallido"),
         ("job.status_missing", "Trabajo no encontrado"),
@@ -752,7 +753,7 @@ fn journal_column_and_wizard_match_es_table() {
         ("status.project_saved", "Proyecto guardado"),
         ("switch.asc_mhl", "ASC MHL"),
         ("switch.copy_plan_b", "Plan B (copia verificada)"),
-        ("switch.force", "Force (ignorar avisos)"),
+        ("switch.force", "Rehacer reportes y proxies"),
         ("switch.keep_root_order", "Mantener orden de discos"),
         ("switch.make_proxies", "Proxies"),
         ("switch.notify_on", "Avisar al terminar"),
@@ -2820,7 +2821,7 @@ fn rc2_compacts_the_board_and_keeps_disabled_actions_legible_at_1024() {
     );
     let destinations = method_body(&gui, "fn board_destination_region(");
     assert_eq!(
-        destinations.matches("110.0").count(),
+        destinations.matches("120.0").count(),
         2,
         "primary and optional backup must share the compact slot height:\n{destinations}"
     );
@@ -2860,7 +2861,7 @@ fn tall_source_slots_give_identity_warnings_the_full_text_width() {
     assert!(
         slot.contains("let compact_warning = response.rect.height() < 160.0")
             && slot.contains("if compact_warning { 82.0 } else { 14.0 }")
-            && slot.contains("if compact_warning { 91.0 } else { 112.0 }"),
+            && slot.contains("if compact_warning { 90.0 } else { 112.0 }"),
         "the tall source target must not clip its actionable identity warning:\n{slot}"
     );
 }

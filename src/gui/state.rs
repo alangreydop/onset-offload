@@ -6,13 +6,26 @@
 
 use super::*;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StatusTone {
     Idle,
     Running,
     Ok,
     Warn,
     Fail,
+}
+
+/// How the last ingest ended, when it did not end well. Kept apart from
+/// `status` because any later message replaces that text, and a card that was
+/// not copied must not look ready again because someone moved a switch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum IngestOutcome {
+    /// What the engine said, and what to do about it when we know.
+    Failed {
+        reason: Option<String>,
+        hint: Option<&'static str>,
+    },
+    Stopped,
 }
 
 pub(crate) struct NativeApp {
@@ -27,7 +40,19 @@ pub(crate) struct NativeApp {
     /// no job is running.
     pub(crate) current_progress: Option<Progress>,
     pub(crate) last_job_poll: Instant,
+    /// Written only by `set_status`, always with its tone. The tone is never
+    /// read back from the words: they change with the language.
     pub(crate) status: String,
+    pub(crate) tone: StatusTone,
+    pub(crate) ingest_outcome: Option<IngestOutcome>,
+    /// Source of an ingest that failed while another one was waiting in the
+    /// queue. Stays on screen until the operator dismisses it.
+    pub(crate) failed_before: Option<String>,
+    pub(crate) failed_source: Option<String>,
+    /// The operator asked to see the log; cleared once it has been scrolled to.
+    pub(crate) reveal_log: bool,
+    /// Height the fixed ingest footer took in the last frame.
+    pub(crate) sticky_hero_height: f32,
     pub(crate) log: String,
     pub(crate) released: bool,
     pub(crate) copy_verified: bool,
@@ -139,6 +164,12 @@ impl NativeApp {
             current_progress: None,
             last_job_poll: Instant::now() - JOB_POLL_INTERVAL,
             status: tr("status.ready").to_string(),
+            tone: StatusTone::Idle,
+            ingest_outcome: None,
+            failed_before: None,
+            failed_source: None,
+            reveal_log: false,
+            sticky_hero_height: super::panels::STICKY_HERO_HEIGHT,
             log,
             released: false,
             copy_verified: false,
@@ -246,7 +277,7 @@ impl NativeApp {
 
     pub(crate) fn clear_plan(&mut self) {
         self.current_plan = None;
-        self.status = "Plan obsoleto — recalcula".to_string();
+        self.set_status(StatusTone::Idle, tr("status.plan_stale"));
     }
 
     pub(crate) fn clear_duplicate_roles(&mut self, assigned_field: &str) {
@@ -300,21 +331,94 @@ impl NativeApp {
         self.current_job_id.is_some() || crate::server::runner::any_job_running()
     }
 
+    pub(crate) fn set_status(&mut self, tone: StatusTone, text: impl Into<String>) {
+        self.tone = tone;
+        self.status = text.into();
+    }
+
     pub(crate) fn status_tone(&self) -> StatusTone {
         if self.released {
             return StatusTone::Ok;
         }
-        let lower = self.status.to_lowercase();
-        if lower.contains("fall") || lower.contains("error") || lower.contains("no se pudo") {
-            StatusTone::Fail
-        } else if lower.contains("curso") || lower.contains("lanzad") || lower.contains("ingesta") {
-            StatusTone::Running
-        } else if lower.contains("ok") || lower.contains("terminado") {
-            StatusTone::Ok
-        } else if lower.contains("cancel") || lower.contains("vaciad") {
-            StatusTone::Warn
+        if self.current_job_id.is_none() {
+            match self.ingest_outcome {
+                Some(IngestOutcome::Failed { .. }) => return StatusTone::Fail,
+                Some(IngestOutcome::Stopped) => return StatusTone::Warn,
+                None => {}
+            }
+        }
+        self.tone
+    }
+
+    pub(crate) fn ingest_failed(&self) -> bool {
+        matches!(self.ingest_outcome, Some(IngestOutcome::Failed { .. }))
+    }
+
+    /// The sentence under the ingest button when something needs attention:
+    /// the failed or stopped ingest first, then the last warning or error.
+    pub(crate) fn notice(&self) -> Option<(StatusTone, String)> {
+        if self.current_job_id.is_some() || self.released {
+            return None;
+        }
+        let attention = matches!(self.tone, StatusTone::Warn | StatusTone::Fail);
+        match &self.ingest_outcome {
+            Some(IngestOutcome::Failed { reason, hint }) => {
+                let mut lines = Vec::new();
+                lines.extend(reason.clone());
+                lines.extend(hint.map(str::to_string));
+                if lines.is_empty() {
+                    lines.push(tr("progress.check_log_before_retry").to_string());
+                }
+                // What came after the failure: kept, undo refused, a conflict.
+                if self.tone == StatusTone::Warn {
+                    lines.push(self.status.clone());
+                }
+                Some((StatusTone::Fail, lines.join("\n")))
+            }
+            Some(IngestOutcome::Stopped) => {
+                let mut text = tr("hero.ingest_stopped").to_string();
+                if attention && self.status != tr("job.status_cancelled") {
+                    text = format!("{text}\n{}", self.status);
+                }
+                Some((StatusTone::Warn, text))
+            }
+            None if attention => {
+                let hint = panels::actionable_log_hint(&self.status).or_else(|| {
+                    self.log
+                        .lines()
+                        .last()
+                        .and_then(panels::actionable_log_hint)
+                });
+                let text = match hint {
+                    Some(hint) => format!("{}\n{hint}", self.status),
+                    None => self.status.clone(),
+                };
+                Some((self.tone, text))
+            }
+            None => None,
+        }
+    }
+
+    /// How many disks the verified copy is on.
+    pub(crate) fn destination_count(&self) -> usize {
+        ["root", "root2"]
+            .iter()
+            .filter(|key| !self.text_value(key).trim().is_empty())
+            .count()
+    }
+
+    pub(crate) fn verified_caption(&self) -> String {
+        let copies = if self.destination_count() > 1 {
+            tr("hero.verified_on_two")
         } else {
-            StatusTone::Idle
+            tr("hero.verified_on_one")
+        };
+        // "auto" is a setting, not the name of a roll.
+        let roll = self.text_value("roll");
+        if roll.trim().is_empty() || roll.eq_ignore_ascii_case("auto") {
+            copies.to_string()
+        } else {
+            format!("{roll} · {copies}")
         }
     }
 
@@ -322,7 +426,7 @@ impl NativeApp {
     /// the only jobs whose status may say "Copiando". Everything else
     /// (proxies, transcripts, checks…) presents by its own action label.
     fn job_is_copy(&self) -> bool {
-        matches!(self.current_job_action, Some(NativeAction::Ingest) | None)
+        matches!(self.current_job_action, Some(NativeAction::Ingest))
     }
 
     /// Hero-button label while a background job blocks a new ingest: real
@@ -350,7 +454,8 @@ impl NativeApp {
                 let label = self
                     .current_job_action
                     .map(NativeAction::label)
-                    .unwrap_or("");
+                    // The only job without an action of its own is an undo.
+                    .unwrap_or(tr("job.undo_label"));
                 trf("status.job_running", &[("label", label)])
             }
         } else if self.release_verified() {
@@ -358,7 +463,12 @@ impl NativeApp {
         } else if matches!(self.status_tone(), StatusTone::Fail) {
             tr("status.fail_short").to_string()
         } else if matches!(self.status_tone(), StatusTone::Warn) {
-            self.status.clone()
+            // Full sentences go under the ingest button, where they fit.
+            if self.ingest_outcome == Some(IngestOutcome::Stopped) {
+                tr("job.status_cancelled").to_string()
+            } else {
+                tr("status.warn_short").to_string()
+            }
         } else if self.physical_route_ready() {
             tr("status.route_ready").to_string()
         } else if self.any_role_assigned() {
@@ -437,7 +547,11 @@ impl NativeApp {
                 tr("progress.job_in_progress")
             }
         } else if self.release_verified() {
-            tr("progress.dual_destination_verified")
+            if self.destination_count() > 1 {
+                tr("progress.dual_destination_verified")
+            } else {
+                tr("progress.single_destination_verified")
+            }
         } else if matches!(self.status_tone(), StatusTone::Fail) {
             tr("progress.check_log_before_retry")
         } else if self.route_ready() {
@@ -466,7 +580,7 @@ impl NativeApp {
 
     pub(crate) fn reset_session_state(&mut self) {
         if self.is_job_running() {
-            self.status = tr("status.reset_blocked_by_running_job").to_string();
+            self.set_status(StatusTone::Warn, tr("status.reset_blocked_by_running_job"));
             return;
         }
         self.log.clear();
@@ -475,11 +589,14 @@ impl NativeApp {
         self.verified_identity = None;
         self.launch_identity = None;
         self.current_job_action = None;
-        self.status = if self.route_ready() {
-            tr("status.route_ready").to_string()
+        self.ingest_outcome = None;
+        self.failed_before = None;
+        let text = if self.route_ready() {
+            tr("status.route_ready")
         } else {
-            tr("status.no_route").to_string()
+            tr("status.no_route")
         };
+        self.set_status(StatusTone::Idle, text);
     }
 
     pub(crate) fn location_role(&self, path: &str, project_path: &str) -> Option<&'static str> {

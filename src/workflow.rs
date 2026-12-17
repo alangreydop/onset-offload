@@ -1823,10 +1823,16 @@ fn card_intake_steps(req: &mut CardIntakeRequest) -> Result<CardIntakeOutcome> {
             }));
         }
         if summary.failed > 0 {
-            return Err(WorkflowError(crate::strings::trf(
+            let mut message = crate::strings::trf(
                 "engine.copy_failures",
                 &[("n", &summary.failed.to_string())],
-            )));
+            );
+            // The count alone sends the operator to open a manifest.
+            if let Some(cause) = &summary.first_failure {
+                message.push('\n');
+                message.push_str(cause);
+            }
+            return Err(WorkflowError(message));
         }
         copy_output = format!(
             "mode   : {}\ncopied : {}\nskipped: {}\nfailed : {}\ntotal_bytes: {}\n{}",

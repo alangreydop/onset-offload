@@ -761,3 +761,459 @@ fn the_pill_glides_between_cells_and_never_leaves_the_row() {
     assert_eq!(pill_rect(&cells, 9.0), cells[2]);
     assert_eq!(pill_rect(&cells, f32::NAN), cells[0]);
 }
+
+/// An app with a full route whose disks are on the board and identified.
+fn routed_app(backup: bool) -> NativeApp {
+    let mut app = NativeApp::new();
+    app.config["source"] = json!("/Volumes/CARD");
+    app.config["root"] = json!("/Volumes/PRIMARY/DEMO_FILM");
+    app.config["root2"] = json!(if backup {
+        "/Volumes/BACKUP/DEMO_FILM"
+    } else {
+        ""
+    });
+    app.locations = ["CARD", "PRIMARY", "BACKUP"]
+        .iter()
+        .map(|name| {
+            json!({
+                "name": name,
+                "path": format!("/Volumes/{name}"),
+                "project_path": format!("/Volumes/{name}/DEMO_FILM"),
+                "stable_id": format!("id-{name}"),
+            })
+        })
+        .collect();
+    app.locations[0]["project_path"] = json!("/Volumes/CARD");
+    app.last_job_poll = Instant::now() + Duration::from_secs(3600);
+    app.last_location_refresh = app.last_job_poll;
+    app
+}
+
+/// Settle an ingest the way the poll does.
+fn settle_ingest(app: &mut NativeApp, status: &str, log: &str) {
+    app.current_job_action = Some(NativeAction::Ingest);
+    app.log = log.to_string();
+    app.apply_job_status(status, "job-1");
+    app.current_job_id = None;
+}
+
+/// Every text painted in a frame of `size`: what it says, where its box is,
+/// the size and colour of each run, and whether it is inside the clip.
+struct Painted {
+    text: String,
+    rect: egui::Rect,
+    runs: Vec<(f32, Color32)>,
+}
+
+fn painted_texts(size: egui::Vec2, mut render: impl FnMut(&mut egui::Ui)) -> Vec<Painted> {
+    fn collect(shape: &egui::Shape, clip: egui::Rect, out: &mut Vec<Painted>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, clip, out)),
+            egui::Shape::Text(text) => {
+                let rect = text.visual_bounding_rect();
+                if !clip.contains_rect(rect.shrink(1.0)) || text.galley.text().trim().is_empty() {
+                    return;
+                }
+                let runs = text
+                    .galley
+                    .job
+                    .sections
+                    .iter()
+                    .map(|section| {
+                        let color = text.override_text_color.unwrap_or(section.format.color);
+                        let color = if color == Color32::PLACEHOLDER {
+                            text.fallback_color
+                        } else {
+                            color
+                        };
+                        (section.format.font_id.size, color)
+                    })
+                    .collect();
+                out.push(Painted {
+                    text: text.galley.text().to_string(),
+                    rect,
+                    runs,
+                });
+            }
+            _ => {}
+        }
+    }
+    let ctx = egui::Context::default();
+    configure_style(&ctx);
+    ctx.set_fonts(fonts::definitions());
+    let mut painted = Vec::new();
+    // The second and later frames are the settled ones: the footer and the
+    // animations measure themselves in the first.
+    for frame in 0..40 {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            time: Some(f64::from(frame) * 0.05),
+            ..Default::default()
+        };
+        let output = ctx.run_ui(input, |ui| render(ui));
+        painted.clear();
+        for clipped in &output.shapes {
+            collect(&clipped.shape, clipped.clip_rect, &mut painted);
+        }
+    }
+    painted
+}
+
+/// The whole window, header and footer included.
+fn painted_window(app: &mut NativeApp, size: egui::Vec2) -> Vec<Painted> {
+    let mut frame = eframe::Frame::_new_kittest();
+    painted_texts(size, |ui| eframe::App::ui(app, ui, &mut frame))
+}
+
+fn shows(painted: &[Painted], needle: &str) -> bool {
+    painted.iter().any(|text| text.text.contains(needle))
+}
+
+#[test]
+fn a_failed_ingest_looks_failed_whatever_the_words_say() {
+    let mut app = routed_app(true);
+    settle_ingest(
+        &mut app,
+        "failed",
+        "ERROR: VERIFY MISMATCH src xxh64=1 dst xxh64=2",
+    );
+    // English, Spanish or anything else: the tone is not read from the text.
+    app.status = "Job failed".to_string();
+    assert_eq!(app.status_tone(), StatusTone::Fail);
+    assert_eq!(app.display_status(), tr("status.fail_short"));
+    assert_eq!(app.display_status_color(), FAIL());
+
+    settle_ingest(&mut app, "missing", "");
+    assert_eq!(app.status_tone(), StatusTone::Fail, "unknown is not good");
+}
+
+#[test]
+fn a_failure_stays_until_it_is_dealt_with() {
+    let mut app = routed_app(true);
+    settle_ingest(
+        &mut app,
+        "failed",
+        "ERROR: VERIFY MISMATCH src xxh64=1 dst xxh64=2",
+    );
+    app.set_status(StatusTone::Warn, tr("status.kept"));
+    assert_eq!(
+        app.status_tone(),
+        StatusTone::Fail,
+        "after keeping the copy"
+    );
+    let (tone, text) = app.notice().unwrap();
+    assert_eq!(tone, StatusTone::Fail);
+    assert!(text.contains("VERIFY MISMATCH"), "{text}");
+    assert!(text.contains(tr("status.kept")), "{text}");
+    app.set_status(StatusTone::Idle, "another setting");
+    app.clear_plan();
+    assert_eq!(app.status_tone(), StatusTone::Fail, "after moving a switch");
+
+    settle_ingest(&mut app, "finished", "");
+    assert_eq!(app.status_tone(), StatusTone::Ok, "a good retry clears it");
+
+    settle_ingest(&mut app, "failed", "ERROR: x");
+    app.assign_path("source", "/Volumes/CARD");
+    assert!(app.ingest_failed(), "the same card again");
+    app.assign_path("source", "/Volumes/OTHER_CARD");
+    assert!(!app.ingest_failed(), "another card");
+    settle_ingest(&mut app, "failed", "ERROR: x");
+    app.clear_path("source");
+    assert!(!app.ingest_failed(), "another card, another story");
+    settle_ingest(&mut app, "failed", "ERROR: x");
+    app.reset_session_state();
+    assert!(!app.ingest_failed(), "a new session starts clean");
+}
+
+#[test]
+fn a_stopped_ingest_never_looks_ready() {
+    let mut app = routed_app(true);
+    settle_ingest(&mut app, "cancelled", "");
+    app.set_status(StatusTone::Idle, "another setting");
+    assert_eq!(app.status_tone(), StatusTone::Warn);
+    assert_eq!(app.display_status(), tr("job.status_cancelled"));
+    assert!(app.notice().unwrap().1.contains(tr("hero.ingest_stopped")));
+}
+
+/// The errors are the ones the engine really prints, copied from failed runs.
+#[test]
+fn the_advice_matches_what_went_wrong() {
+    let command = "Comando:\n\"onset-offload\" \"--source\" \"/Volumes/ERROR missing\"\n\n";
+    let failure = |output: &str| {
+        let mut app = routed_app(true);
+        settle_ingest(&mut app, "failed", &format!("{command}{output}"));
+        match app.ingest_outcome {
+            Some(IngestOutcome::Failed { reason, hint }) => (reason, hint),
+            other => panic!("{other:?}"),
+        }
+    };
+    for (error, hint) in [
+        (
+            "ERROR: plan-b copy reporto 2 fallos: NO liberar tarjeta\nA001_C001.mov: existe distinto; usa --overwrite",
+            "solution.other_file",
+        ),
+        (
+            "ERROR: plan-b copy reported 1 failures: do NOT release the card\nA001_C002.mov: lectura del origen fallida: Permission denied (os error 13)",
+            "solution.card_read",
+        ),
+        (
+            "ERROR: plan-b copy reporto 1 fallos: NO liberar tarjeta\na.mov: No space left on device (os error 28)",
+            "solution.no_space",
+        ),
+        (
+            "ERROR: NO SE PUEDE INGESTAR: la tarjeta (0.0 GB) no cabe en /Volumes/P (0.0 GB libres). Libera espacio o usa otro disco.",
+            "solution.no_space",
+        ),
+        (
+            "ERROR: read-only destination: /Volumes/P — repair the disk (fsck) or choose another destination",
+            "solution.read_only",
+        ),
+        (
+            "ERROR: output ya existe y no esta vacio; usa --force: /Volumes/P/CameraReport",
+            "solution.reports_exist",
+        ),
+        (
+            "ERROR: doctor failed:\nsource: missing: /Volumes/CARD",
+            "solution.source_missing",
+        ),
+        (
+            "ERROR: doctor failed:\nffprobe: missing\nffmpeg: missing",
+            "solution.helpers_missing",
+        ),
+        (
+            "ERROR: ASC MHL verify failed on /Volumes/P: missing=0 mismatch=1 size=0 extra=0",
+            "solution.copy_differs",
+        ),
+        (
+            "ERROR: INCOMPLETO en /Volumes/P: faltan 2 archivo(s)",
+            "solution.copy_differs",
+        ),
+        (
+            "ERROR: SOURCE READ UNSTABLE: a.mov",
+            "solution.card_unreliable",
+        ),
+        (
+            "ERROR: Input/output error (os error 5)",
+            "solution.disk_gone",
+        ),
+    ] {
+        // A warning on the way and the closing banner do not decide.
+        let (reason, advice) = failure(&format!(
+            "AVISO: ffmpeg missing\n{}\n{error}\n",
+            tr("engine.release_fail_banner")
+        ));
+        assert_eq!(reason.as_deref(), Some(error));
+        assert_eq!(advice, Some(tr(hint)), "{error}");
+    }
+    let (_, advice) = failure("ERROR: something new\n");
+    assert_eq!(advice, None, "no advice is better than a guess");
+    assert_eq!(failure(""), (None, None), "the command is not a failure");
+    assert_eq!(
+        log_hint("ffprobe: missing\nffmpeg: missing"),
+        Some(tr("solution.helpers_missing")),
+        "the preflight list has no ERROR line"
+    );
+}
+
+#[test]
+fn the_log_is_coloured_in_both_languages() {
+    for (line, severity) in [
+        ("ERROR: x", LogSeverity::Fail),
+        ("ERROR: 0 bytes", LogSeverity::Fail),
+        ("failed : 0", LogSeverity::Plain),
+        ("failed : 2", LogSeverity::Fail),
+        ("do NOT release the card", LogSeverity::Fail),
+        ("AVISO: x", LogSeverity::Warn),
+        ("WARNING: x", LogSeverity::Warn),
+        ("Workflow OK", LogSeverity::Ok),
+        ("copied : 12", LogSeverity::Plain),
+    ] {
+        assert_eq!(log_severity(line), severity, "{line}");
+    }
+}
+
+#[test]
+fn the_verified_message_counts_the_real_destinations() {
+    let mut app = routed_app(false);
+    app.config["roll"] = json!("auto");
+    assert_eq!(app.verified_caption(), tr("hero.verified_on_one"));
+    app.config["root2"] = json!("/Volumes/BACKUP/DEMO_FILM");
+    app.config["roll"] = json!("A001");
+    assert_eq!(
+        app.verified_caption(),
+        format!("A001 · {}", tr("hero.verified_on_two"))
+    );
+}
+
+#[test]
+fn the_plan_does_not_ask_for_disks_that_are_assigned() {
+    let mut app = routed_app(false);
+    assert_eq!(app.plan_hint_key(), "plan.ready_hint");
+    app.config["root"] = json!("");
+    assert_eq!(app.plan_hint_key(), "plan.empty_hint");
+}
+
+#[test]
+fn stop_and_the_failure_are_on_the_first_screen() {
+    for size in [egui::vec2(1440.0, 900.0), egui::vec2(1024.0, 700.0)] {
+        let mut app = routed_app(true);
+        app.current_job_id = Some("job-1".to_string());
+        app.current_job_action = Some(NativeAction::Ingest);
+        app.current_progress = Some(Progress {
+            stage: "copy".to_string(),
+            file: "A001_C003.mov".to_string(),
+            file_index: 3,
+            file_count: 8,
+            bytes_done: 37,
+            bytes_total: 100,
+            mbps: 412.0,
+            eta_seconds: 384,
+        });
+        let progress = app.current_progress.clone().unwrap();
+        let painted = painted_window(&mut app, size);
+        for needle in [
+            tr("job.stop"),
+            &progress.mbps_label(),
+            &progress.eta_label(),
+        ] {
+            assert!(shows(&painted, needle), "{needle} at {size:?}");
+        }
+
+        let mut app = routed_app(true);
+        settle_ingest(
+            &mut app,
+            "failed",
+            "ERROR: a.mov: VERIFY MISMATCH src 1 dst 2",
+        );
+        let painted = painted_window(&mut app, size);
+        for needle in [
+            "VERIFY MISMATCH",
+            tr("hero.see_log"),
+            tr("hero.retry_ingest"),
+        ] {
+            assert!(shows(&painted, needle), "{needle} at {size:?}");
+        }
+    }
+}
+
+#[test]
+fn no_text_is_smaller_than_12_points() {
+    let mut app = fully_mounted_app();
+    app.ingest_details_open = true;
+    let painted = painted_window(&mut app, egui::vec2(1440.0, 4000.0));
+    assert!(painted.len() > 40, "only {} texts painted", painted.len());
+    for text in &painted {
+        if text.text == "OFFLOAD" {
+            continue; // part of the logo
+        }
+        for (size, _) in &text.runs {
+            assert!(
+                *size >= 12.0,
+                "{size} pt: {:?} at {:?}",
+                text.text,
+                text.rect
+            );
+        }
+    }
+}
+
+fn contrast(text: Color32, background: Color32) -> f32 {
+    let luminance = |color: Color32| {
+        let linear = |channel: u8| {
+            let value = f32::from(channel) / 255.0;
+            if value <= 0.04045 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(color.r()) + 0.7152 * linear(color.g()) + 0.0722 * linear(color.b())
+    };
+    let (a, b) = (luminance(text), luminance(background));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+#[test]
+fn coloured_text_is_readable_in_both_themes() {
+    let before = current_theme();
+    let mut low = Vec::new();
+    for (name, theme) in [("light", Theme::Light), ("dark", Theme::Dark)] {
+        set_current_theme(theme);
+        for (color_name, color) in [
+            ("ok", OK()),
+            ("warn", WARN()),
+            ("fail", FAIL()),
+            ("accent", ACCENT()),
+            ("muted", MUTED()),
+            ("soft", TEXT_SOFT()),
+        ] {
+            for surface in [SURFACE_1(), SURFACE_2()] {
+                // 34 is the strongest tint that carries text of its own colour.
+                for alpha in [0, 34] {
+                    if alpha > 0 && matches!(color_name, "muted" | "soft") {
+                        continue; // greys are only written on plain panels
+                    }
+                    let background = surface.blend(tint(color, alpha));
+                    let ratio = contrast(ink(color), background);
+                    if ratio < 4.5 {
+                        low.push(format!("{name} {color_name} tint {alpha}: {ratio:.2}"));
+                    }
+                }
+            }
+        }
+    }
+    set_current_theme(before);
+    assert!(low.is_empty(), "{low:#?}");
+}
+
+/// The four semantic colours are for fills. Written as they are, two of them
+/// cannot be read on the light theme.
+#[test]
+fn no_text_uses_a_fill_colour_on_the_light_theme() {
+    set_current_theme(Theme::Light);
+    let mut wrong = Vec::new();
+    let mut warned = routed_app(true);
+    warned.locations[1]["stable_id"] = json!("");
+    warned.log = "ERROR: x\nAVISO: y\nWorkflow OK".to_string();
+    let mut failed = routed_app(true);
+    settle_ingest(&mut failed, "failed", "ERROR: x");
+    let mut verified = routed_app(true);
+    verified.copy_verified = true;
+    verified.verified_identity = verified.current_gate_identity().ok();
+    verified.release_gate_clear = true;
+    let mut released = routed_app(true);
+    released.released = true;
+    for (name, mut app) in [
+        ("mounted", fully_mounted_app()),
+        ("warned", warned),
+        ("failed", failed),
+        ("verified", verified),
+        ("released", released),
+        ("empty", NativeApp::new()),
+    ] {
+        app.last_job_poll = Instant::now() + Duration::from_secs(3600);
+        app.ingest_details_open = true;
+        for text in painted_window(&mut app, egui::vec2(1440.0, 4000.0)) {
+            if text.text.trim() == "·" {
+                continue; // a separator, not something to read
+            }
+            for (_, color) in &text.runs {
+                if color.a() < 255 || [OK(), WARN(), FAIL(), ACCENT(), FAINT()].contains(color) {
+                    wrong.push(format!("{name}: {:?} {color:?}", text.text));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn the_next_card_in_the_queue_does_not_hide_a_failed_one() {
+    let mut app = routed_app(true);
+    settle_ingest(&mut app, "failed", "ERROR: x");
+    app.failed_source = Some("/Volumes/CARD".to_string());
+    app.attach_queued_ingest("job-2".to_string());
+    let painted = painted_window(&mut app, egui::vec2(1440.0, 900.0));
+    let notice = trf("hero.failed_before", &[("source", "/Volumes/CARD")]);
+    assert!(shows(&painted, &notice));
+}

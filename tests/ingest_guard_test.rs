@@ -98,3 +98,23 @@ fn sibling_folders_on_the_same_disk_still_ingest_fine() {
     assert_eq!(summary.copied, 1);
     assert_eq!(summary.failed, 0);
 }
+
+/// A failed copy says which file and why, not only how many failed.
+#[test]
+fn a_failed_copy_names_the_first_cause() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = card_with_one_clip(tmp.path());
+    let root = tmp.path().join("disk");
+    let good = offload::ingest(&request(&source, &root)).unwrap();
+    assert_eq!(good.first_failure, None);
+
+    // Another card with the same roll number.
+    fs::write(source.join("CLIP/B_CAM_0001.MXF"), b"another card").unwrap();
+    let bad = offload::ingest(&request(&source, &root)).unwrap();
+    assert_eq!(bad.failed, 1);
+    let cause = bad.first_failure.unwrap();
+    assert!(
+        cause.contains("CLIP/B_CAM_0001.MXF: existe distinto"),
+        "{cause}"
+    );
+}

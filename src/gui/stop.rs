@@ -69,8 +69,8 @@ impl NativeApp {
             return;
         }
         match stop_job(&job_id) {
-            Ok(()) => self.status = tr("status.stopping").to_string(),
-            Err(err) => self.status = err,
+            Ok(()) => self.set_status(StatusTone::Running, tr("status.stopping")),
+            Err(err) => self.set_status(StatusTone::Fail, err),
         }
     }
 
@@ -84,17 +84,23 @@ impl NativeApp {
         let claim = match crate::undo::load_claim(&crate::undo::claim_path(snapshot)) {
             Ok(claim) => claim,
             Err(reason) => {
-                self.status = trf("status.undo_refused", &[("reason", &reason)]);
+                self.set_status(
+                    StatusTone::Warn,
+                    trf("status.undo_refused", &[("reason", &reason)]),
+                );
                 return;
             }
         };
         let plan = crate::undo::plan_undo(&snap, claim.as_ref(), false);
         if let Some(reason) = &plan.refusal {
-            self.status = trf("status.undo_refused", &[("reason", reason)]);
+            self.set_status(
+                StatusTone::Warn,
+                trf("status.undo_refused", &[("reason", reason)]),
+            );
             return;
         }
         if plan.delete_files.is_empty() && plan.delete_dirs.is_empty() {
-            self.status = tr("status.undo_nothing").to_string();
+            self.set_status(StatusTone::Warn, tr("status.undo_nothing"));
             return;
         }
         self.pending_undo = Some(PendingUndo {
@@ -154,7 +160,7 @@ impl NativeApp {
             return;
         };
         if keep {
-            self.status = tr("status.kept").to_string();
+            self.set_status(StatusTone::Warn, tr("status.kept"));
             return;
         }
         let undo_job = engine_job(vec![
@@ -166,7 +172,10 @@ impl NativeApp {
         self.current_job_id = Some(undo_job.clone());
         self.current_job_action = None;
         self.log.clear();
-        self.status = trf("status.undo_launched", &[("job_id", &undo_job)]);
+        self.set_status(
+            StatusTone::Running,
+            trf("status.undo_launched", &[("job_id", &undo_job)]),
+        );
     }
 
     /// Shown in the queue panel while a stop keeps the queue paused.
@@ -183,7 +192,7 @@ impl NativeApp {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button(tr("queue.resume")).clicked() {
                     resume_queue();
-                    self.status = tr("queue.resumed").to_string();
+                    self.set_status(StatusTone::Idle, tr("queue.resumed"));
                 }
             });
         });

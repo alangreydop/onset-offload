@@ -379,6 +379,8 @@ pub struct IngestSummary {
     pub total_bytes: u64,
     pub manifests: Vec<PathBuf>,
     pub mode: String,
+    /// The first file that failed and why, as its manifest row says.
+    pub first_failure: Option<String>,
 }
 
 pub struct RestoreRequest {
@@ -1553,6 +1555,7 @@ pub fn ingest(req: &IngestRequest) -> Result<IngestSummary> {
     // (per-file fan-out), not a per-root pass that re-read the
     // card once per destination plus a pre-hash pass. Per-root manifest/checksum
     // buckets are aggregated exactly as before.
+    let mut first_failure: Option<String> = None;
     let mut results: Vec<RootResult> = roots
         .iter()
         .map(|root| RootResult {
@@ -1600,7 +1603,10 @@ pub fn ingest(req: &IngestRequest) -> Result<IngestSummary> {
                     results[ri].total_bytes += copied_size;
                 }
                 "skipped" => results[ri].skipped += 1,
-                _ => results[ri].failed += 1,
+                _ => {
+                    results[ri].failed += 1;
+                    first_failure.get_or_insert_with(|| format!("{rel}: {}", row.get("notes")));
+                }
             }
             if let Some((digest, rel_path)) = checksum {
                 if file_digest.is_none() {
@@ -1627,6 +1633,7 @@ pub fn ingest(req: &IngestRequest) -> Result<IngestSummary> {
         } else {
             "serial".into()
         },
+        first_failure,
         ..Default::default()
     };
     // Optional independent source re-read, BEFORE anything is recorded: a file

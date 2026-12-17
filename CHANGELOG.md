@@ -13,12 +13,21 @@ Safety fixes:
 - **Interrupted copies could not resume on exFAT disks.**
 - `--unit`, `--day`, `--roll` and similar values with `../` are refused. They could write outside the day's folder.
 - The webhook only accepts web addresses. Other values could make `curl` read or write local files.
+- A failed copy now names the first file that failed and why. Before, it only gave the number of failures.
 
 Window:
 
 - Releasing a card and undoing an ingest now need the button held for 1.2 seconds, with the mouse or with Space or Enter. Before, releasing took a single click.
 - The ingest button becomes the progress bar while a card is copied. It turns green only when the copy is verified. Queueing the next card has its own button beside it.
 - Switches and segmented controls move between states instead of jumping.
+- **In English, a failed ingest looked ready to go.** The window told a failure from its Spanish words. It now keeps the result itself, in any language.
+- **A failure disappeared from the screen** after "Keep what was copied", or after changing a setting. It now stays until the card is copied, undone or replaced. If another card starts from the queue, the failed one is still named.
+- The reason for a failure, and what to do about it, are shown under the ingest button. Before, the advice was always to reconnect the destination.
+- Stop, speed, time left and the current file are next to the progress bar, on the first screen.
+- A copy to one disk no longer says it was verified on two.
+- Coloured text can be read on the light theme, and no text is smaller than 12 points.
+- The plan no longer asks for disks that are already assigned.
+- The "Force (ignore warnings)" switch is now "Redo reports and proxies", which is what it does.
 
 ## 0.1.1 (2026-12-17)
 

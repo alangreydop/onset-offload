@@ -183,7 +183,7 @@ fn volume_identity_row(ui: &mut egui::Ui, name: &str, loc: &Value, dot_color: Co
 fn volume_note_row(ui: &mut egui::Ui, text: &str, color: Color32) {
     ui.horizontal(|ui| {
         ui.add_space(18.0);
-        ui.label(sf_text(text, 11.0, WEIGHT_SEMIBOLD, color));
+        ui.label(sf_text(text, 12.0, WEIGHT_SEMIBOLD, color));
     });
 }
 
@@ -195,7 +195,7 @@ fn route_step_header(ui: &mut egui::Ui, number: &str, label: &str, color: Color3
             .corner_radius(egui::CornerRadius::same(255))
             .inner_margin(egui::Margin::symmetric(7, 3))
             .show(ui, |ui| {
-                ui.label(sf_text(number, 11.0, WEIGHT_BOLD, color));
+                ui.label(sf_text(number, 12.0, WEIGHT_BOLD, color));
             });
         ui.label(sf_text(label, 12.0, WEIGHT_BOLD, TEXT()));
     });
@@ -219,9 +219,9 @@ fn route_path_step(
             path.to_string()
         };
         ui.add(
-            egui::Label::new(RichText::new(value).monospace().size(11.0).color(
+            egui::Label::new(RichText::new(value).monospace().size(12.0).color(
                 if path.trim().is_empty() {
-                    FAINT()
+                    MUTED()
                 } else {
                     TEXT_SOFT()
                 },
@@ -230,24 +230,50 @@ fn route_path_step(
         )
         .on_hover_text(if path.trim().is_empty() { help } else { path });
         ui.add_space(5.0);
-        ui.label(RichText::new(help).size(10.5).color(FAINT()));
+        ui.label(RichText::new(help).size(12.0).color(MUTED()));
     });
 }
 
 pub(crate) fn actionable_log_hint(log: &str) -> Option<&'static str> {
-    let lower = log.to_ascii_lowercase();
-    if (lower.contains("ffmpeg") || lower.contains("ffprobe")) && lower.contains("missing") {
+    let lower = log.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|word| lower.contains(word));
+    if has(&["ffmpeg", "ffprobe"]) && has(&["missing", "no encuentro", "cannot find"]) {
         Some(tr("solution.helpers_missing"))
-    } else if lower.contains("no space")
-        || lower.contains("not enough space")
-        || lower.contains("does not fit")
-        || lower.contains("espacio insuficiente")
-    {
+    } else if has(&[
+        "no space",
+        "not enough space",
+        "does not fit",
+        "espacio insuficiente",
+        "sin espacio",
+        "no cabe",
+    ]) {
         Some(tr("solution.no_space"))
-    } else if lower.contains("read-only") || lower.contains("solo lectura") {
+    } else if has(&["read-only", "solo lectura"]) {
         Some(tr("solution.read_only"))
-    } else if lower.contains("source") && lower.contains("missing") {
+    } else if has(&[
+        "source read unstable",
+        "source roll fails",
+        "source roll no",
+    ]) {
+        Some(tr("solution.card_unreliable"))
+    } else if has(&["lectura del origen fallida"]) {
+        Some(tr("solution.card_read"))
+    } else if has(&["existe distinto"]) {
+        Some(tr("solution.other_file"))
+    } else if has(&["usa --force", "use --force"]) {
+        Some(tr("solution.reports_exist"))
+    } else if has(&["mismatch", "incomplete at", "incompleto en"]) {
+        Some(tr("solution.copy_differs"))
+    } else if (lower.contains("source") && has(&["missing", "does not exist", "no existe"]))
+        || lower.contains("source no existe")
+    {
         Some(tr("solution.source_missing"))
+    } else if has(&[
+        "input/output error",
+        "device not configured",
+        "no such file or directory",
+    ]) {
+        Some(tr("solution.disk_gone"))
     } else {
         None
     }
@@ -306,8 +332,14 @@ impl eframe::App for NativeApp {
                     self.gate_strip(ui);
                     ui.add_space(1.0); // let the header's border show under the gate strip
                     let sticky_hero = sticky_hero_for_height(ui.ctx().content_rect().height());
-                    let sticky_height = if sticky_hero { STICKY_HERO_HEIGHT } else { 0.0 };
-                    let body_height = (ui.available_height() - sticky_height).max(1.0);
+                    let sticky_height = if sticky_hero {
+                        // Progress and notices make the footer grow.
+                        self.sticky_hero_height.max(STICKY_HERO_HEIGHT)
+                    } else {
+                        0.0
+                    };
+                    let gap = ui.spacing().item_spacing.y;
+                    let body_height = (ui.available_height() - sticky_height - gap).max(1.0);
                     ui.allocate_ui_with_layout(
                         egui::vec2(ui.available_width(), body_height),
                         egui::Layout::top_down(egui::Align::Min),
@@ -322,7 +354,7 @@ impl eframe::App for NativeApp {
                         },
                     );
                     if sticky_hero {
-                        egui::Frame::new()
+                        let footer = egui::Frame::new()
                             .fill(SURFACE_1())
                             .stroke(Stroke::new(1.0_f32, tint(MUTED(), 52)))
                             .inner_margin(egui::Margin::symmetric(20, 8))
@@ -330,6 +362,11 @@ impl eframe::App for NativeApp {
                                 ui.set_width(ui.available_width());
                                 self.hero_section(ui);
                             });
+                        let used = footer.response.rect.height();
+                        if (used - self.sticky_hero_height).abs() > 0.5 {
+                            self.sticky_hero_height = used;
+                            ui.ctx().request_repaint();
+                        }
                     }
                 });
             });
@@ -487,7 +524,7 @@ impl NativeApp {
                     ui.label(sf_text(tr("board.title"), 16.0, WEIGHT_BOLD, TEXT()));
                     ui.label(
                         RichText::new(tr("board.subtitle"))
-                            .size(11.0)
+                            .size(12.0)
                             .color(MUTED()),
                     );
                 });
@@ -513,14 +550,14 @@ impl NativeApp {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(sf_text(
                             format!("1 · {}", tr("route.preset")),
-                            11.0,
+                            12.0,
                             WEIGHT_SEMIBOLD,
                             TEXT_SOFT(),
                         ));
                         self.board_preset_picker(ui);
                         ui.label(
                             RichText::new(tr("route.preset_help"))
-                                .size(10.5)
+                                .size(12.0)
                                 .color(MUTED()),
                         );
                     });
@@ -708,7 +745,7 @@ impl NativeApp {
             candidate.as_ref(),
             primary_conflict,
             locked,
-            110.0,
+            120.0,
         );
         ui.add_space(4.0);
         let candidate = self.active_board_candidate(board);
@@ -721,7 +758,7 @@ impl NativeApp {
             candidate.as_ref(),
             backup_conflict,
             locked,
-            110.0,
+            120.0,
         );
         if action.is_none() {
             action = backup_action;
@@ -772,13 +809,13 @@ impl NativeApp {
         ui.horizontal(|ui| {
             ui.label(sf_text(
                 tr("board.flow.source"),
-                11.0,
+                12.0,
                 WEIGHT_SEMIBOLD,
                 TEXT(),
             ));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(sf_text(destination, 11.0, WEIGHT_SEMIBOLD, TEXT()));
-                ui.label(RichText::new(status).size(10.0).color(MUTED()));
+                ui.label(sf_text(destination, 12.0, WEIGHT_SEMIBOLD, TEXT()));
+                ui.label(RichText::new(status).size(12.0).color(MUTED()));
             });
         });
 
@@ -825,7 +862,10 @@ impl NativeApp {
                     let label = self.preset_label(preset);
                     if ui.selectable_label(id == selected, &label).clicked() && id != selected {
                         self.config = apply_preset_id(self.config.clone(), id);
-                        self.status = trf("journal.preset_applied", &[("label", &label)]);
+                        self.set_status(
+                            StatusTone::Idle,
+                            trf("journal.preset_applied", &[("label", &label)]),
+                        );
                         self.save_current_config();
                         self.maybe_invalidate_plan();
                     }
@@ -866,7 +906,7 @@ impl NativeApp {
                 });
                 ui.label(
                     RichText::new(tr("board.detected_help"))
-                        .size(11.0)
+                        .size(12.0)
                         .color(MUTED()),
                 );
                 ui.add_space(10.0);
@@ -895,7 +935,7 @@ impl NativeApp {
                         egui::pos2(center.x, center.y + 32.0),
                         egui::Align2::CENTER_TOP,
                         tr("board.empty_tray"),
-                        egui::FontId::new(11.0, egui::FontFamily::Proportional),
+                        egui::FontId::new(12.0, egui::FontFamily::Proportional),
                         MUTED(),
                     );
                 } else {
@@ -998,7 +1038,7 @@ impl NativeApp {
             ui.add(
                 egui::Label::new(
                     RichText::new(assignment_conflict_label(conflict))
-                        .size(10.5)
+                        .size(12.0)
                         .color(color),
                 )
                 .wrap(),
@@ -1063,7 +1103,7 @@ impl NativeApp {
                 self.choose_volume_path(&path, &project_path);
             }
             BoardAction::ShowConflict(conflict) => {
-                self.status = assignment_conflict_label(&conflict);
+                self.set_status(StatusTone::Warn, assignment_conflict_label(&conflict));
             }
         }
     }
@@ -1152,7 +1192,7 @@ impl NativeApp {
                 ui.add_space(8.0);
                 ui.label(
                     RichText::new(tr("route.subtitle"))
-                        .size(11.0)
+                        .size(12.0)
                         .color(MUTED()),
                 );
             });
@@ -1189,8 +1229,8 @@ impl NativeApp {
                     ui.add_space(5.0);
                     ui.label(
                         RichText::new(tr("route.preset_help"))
-                            .size(10.5)
-                            .color(FAINT()),
+                            .size(12.0)
+                            .color(MUTED()),
                     );
                 });
                 route_path_step(
@@ -1288,8 +1328,8 @@ impl NativeApp {
                                 "volumes.show_hidden",
                                 &[("hidden", &hidden.to_string())],
                             ))
-                            .size(11.0)
-                            .color(ACCENT()),
+                            .size(12.0)
+                            .color(ink(ACCENT())),
                         )
                         .sense(egui::Sense::click()),
                     )
@@ -1316,8 +1356,8 @@ impl NativeApp {
             if history.is_empty() {
                 ui.label(
                     RichText::new(tr("volumes.quick_access_empty"))
-                        .size(11.0)
-                        .color(FAINT()),
+                        .size(12.0)
+                        .color(MUTED()),
                 );
             } else {
                 let mut applied: Option<String> = None;
@@ -1327,7 +1367,7 @@ impl NativeApp {
                             egui::Button::new(
                                 RichText::new(entry)
                                     .monospace()
-                                    .size(11.0)
+                                    .size(12.0)
                                     .color(TEXT_SOFT()),
                             )
                             .fill(SURFACE_3())
@@ -1353,19 +1393,12 @@ impl NativeApp {
     /// when the operator has paused auto-refresh).
     pub(crate) fn auto_badge(&mut self, ui: &mut egui::Ui, label: &str) {
         let color = if self.auto_refresh { ACCENT() } else { MUTED() };
-        let alpha = if self.auto_refresh {
-            let phase = (ui.input(|i| i.time) % 2.4) / 2.4;
-            let wave = ((phase * std::f64::consts::TAU).sin() * 0.5 + 0.5) as f32;
-            (140.0 + wave * 115.0) as u8
-        } else {
-            255
-        };
         // Design v2 §A2: 10px was the type scale's absolute floor with no
         // real role — 11/600 is the honest minimum for a badge read at a
         // glance. Design v3 §Casing: no uppercase/tracking (see `eyebrow`).
         if ui
             .add(
-                egui::Label::new(sf_text(label, 11.0, WEIGHT_SEMIBOLD, tint(color, alpha)))
+                egui::Label::new(sf_text(label, 12.0, WEIGHT_SEMIBOLD, color))
                     .sense(egui::Sense::click()),
             )
             .on_hover_text(trf(
@@ -1386,9 +1419,6 @@ impl NativeApp {
         {
             self.auto_refresh = !self.auto_refresh;
             self.last_location_refresh = Instant::now() - LOCATION_REFRESH_INTERVAL;
-        }
-        if self.auto_refresh {
-            ui.ctx().request_repaint();
         }
     }
 
@@ -1428,7 +1458,7 @@ impl NativeApp {
         let choose_label = tr("volumes.choose_path");
         let choose_galley = ui.painter().layout_no_wrap(
             choose_label.to_string(),
-            egui::FontId::new(11.0, weight_family(WEIGHT_MEDIUM)),
+            egui::FontId::new(12.0, weight_family(WEIGHT_MEDIUM)),
             MUTED(),
         );
         // 8px padding each side (§4.2) PLUS egui's own internal
@@ -1479,7 +1509,7 @@ impl NativeApp {
             ui,
             button_rect,
             !locked,
-            egui::Button::new(sf_text(choose_label, 11.0, WEIGHT_MEDIUM, MUTED()))
+            egui::Button::new(sf_text(choose_label, 12.0, WEIGHT_MEDIUM, MUTED()))
                 .fill(SURFACE_3())
                 .stroke(Stroke::NONE)
                 .corner_radius(egui::CornerRadius::same(6)),
@@ -1668,7 +1698,17 @@ impl NativeApp {
         });
         if let Some(i) = cancel_index {
             cancel_queued(i);
-            self.status = tr("queue.cancelled").to_string();
+            self.set_status(StatusTone::Idle, tr("queue.cancelled"));
+        }
+    }
+
+    /// With the disks in place, the plan only needs computing: do not ask for
+    /// an assignment that is already done.
+    pub(crate) fn plan_hint_key(&self) -> &'static str {
+        if self.route_ready() {
+            "plan.ready_hint"
+        } else {
+            "plan.empty_hint"
         }
     }
 
@@ -1678,7 +1718,7 @@ impl NativeApp {
                 panel_icon(ui, "list");
                 eyebrow(ui, tr("plan.title"));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(RichText::new(tr("plan.subtitle")).size(11.0).color(FAINT()));
+                    ui.label(RichText::new(tr("plan.subtitle")).size(12.0).color(MUTED()));
                 });
             });
             ui.add_space(12.0);
@@ -1711,9 +1751,9 @@ impl NativeApp {
                                 "plan.source_inside_card_warning",
                                 &[("label", label), ("root", root)],
                             ))
-                            .size(11.5)
+                            .size(12.0)
                             .strong()
-                            .color(WARN()),
+                            .color(ink(WARN())),
                         );
                     }
                     ui.add_space(12.0);
@@ -1728,11 +1768,27 @@ impl NativeApp {
                         ui.add_space(8.0);
                         // Design v2 §A3: 12.5 -> 13 (body text).
                         ui.label(
-                            RichText::new(tr("plan.empty_hint"))
+                            RichText::new(tr(self.plan_hint_key()))
                                 .size(13.0)
                                 .color(MUTED()),
                         );
                         ui.add_space(8.0);
+                        if self.route_ready()
+                            && ui
+                                .add_enabled(
+                                    !self.is_job_running(),
+                                    styled_button(
+                                        tr("action.plan"),
+                                        ButtonTone::Solid,
+                                        0.0,
+                                        WEIGHT_MEDIUM,
+                                    ),
+                                )
+                                .clicked()
+                        {
+                            self.run_action(NativeAction::Plan);
+                        }
+                        ui.add_space(4.0);
                     });
                     false
                 }
@@ -1743,8 +1799,8 @@ impl NativeApp {
                 ui.add_space(4.0);
                 ui.label(
                     RichText::new(tr("plan.stale_warning"))
-                        .size(11.5)
-                        .color(WARN()),
+                        .size(12.0)
+                        .color(ink(WARN())),
                 );
             }
         });
@@ -1847,14 +1903,17 @@ impl NativeApp {
         for root in plan.roots.iter().filter(|r| r.exists) {
             if let Err(err) = crate::gui_model::save_review_rows(root, &self.review_rows) {
                 ok = false;
-                self.status = trf(
-                    "review.save_failed",
-                    &[("root", &root.root), ("err", &err.to_string())],
+                self.set_status(
+                    StatusTone::Fail,
+                    trf(
+                        "review.save_failed",
+                        &[("root", &root.root), ("err", &err.to_string())],
+                    ),
                 );
             }
         }
         if ok {
-            self.status = tr("review.saved").to_string();
+            self.set_status(StatusTone::Ok, tr("review.saved"));
         }
     }
 
@@ -1880,11 +1939,12 @@ impl NativeApp {
             );
         }
         self.log = outputs.join("\n\n");
-        self.status = if all_ok {
-            tr("review.applied").to_string()
+        let (tone, key) = if all_ok {
+            (StatusTone::Ok, "review.applied")
         } else {
-            tr("review.apply_failed").to_string()
+            (StatusTone::Fail, "review.apply_failed")
         };
+        self.set_status(tone, tr(key));
     }
 
     pub(crate) fn render_plan_root(
@@ -1903,12 +1963,12 @@ impl NativeApp {
                 // under the status text.
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if root.exists && root.writable {
-                        ui.label(RichText::new(tr("plan.root_ok")).size(11.0).color(MUTED()));
+                        ui.label(RichText::new(tr("plan.root_ok")).size(12.0).color(MUTED()));
                     } else {
                         // Design v2: fail text is real 700 now, not `.strong()`'s no-op.
                         ui.label(sf_text(
                             tr("plan.root_unavailable"),
-                            11.0,
+                            12.0,
                             WEIGHT_BOLD,
                             FAIL(),
                         ));
@@ -1926,7 +1986,7 @@ impl NativeApp {
             ui.label(
                 RichText::new(&root.roll_dir)
                     .monospace()
-                    .size(11.0)
+                    .size(12.0)
                     .color(MUTED()),
             );
             ui.add_space(6.0);
@@ -1941,7 +2001,7 @@ impl NativeApp {
                             "plan.write_speed",
                             &[("speed", &format!("{speed:.0}"))],
                         ))
-                        .size(11.0)
+                        .size(12.0)
                         .color(MUTED()),
                     );
                 }
@@ -1953,7 +2013,7 @@ impl NativeApp {
                     } else if root.fits_source == Some(true) {
                         // "CABE" 11/700 plain text — the fail sibling is
                         // already a real 700 via `chip_label`.
-                        ui.label(sf_text(tr("plan.chip_fits"), 11.0, WEIGHT_BOLD, OK()));
+                        ui.label(sf_text(tr("plan.chip_fits"), 12.0, WEIGHT_BOLD, OK()));
                     }
                 });
             });
@@ -1973,9 +2033,9 @@ impl NativeApp {
                             ("gb", &gb),
                         ],
                     ))
-                    .size(11.5)
+                    .size(12.0)
                     .strong()
-                    .color(FAIL()),
+                    .color(ink(FAIL())),
                 );
             }
             // the destination contains a camera-card structure —
@@ -1984,9 +2044,9 @@ impl NativeApp {
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new(trf("plan.card_structure_warning", &[("marker", marker)]))
-                        .size(11.5)
+                        .size(12.0)
                         .strong()
-                        .color(WARN()),
+                        .color(ink(WARN())),
                 );
             }
         });
@@ -2151,18 +2211,17 @@ impl NativeApp {
                 ButtonTone::Solid,
                 false,
             )
-        } else if matches!(self.status_tone(), StatusTone::Fail) {
+        } else if self.ingest_failed() {
             (
                 tr("hero.retry_ingest").to_string(),
-                tr("hero.reconnect_hint").to_string(),
+                tr("hero.retry_hint").to_string(),
                 ButtonTone::Danger,
                 true,
             )
         } else if self.release_verified() {
-            let roll = self.text_value("roll");
             (
                 tr("hero.ingest_next_roll").to_string(),
-                trf("hero.roll_verified", &[("roll", &roll)]),
+                self.verified_caption(),
                 ButtonTone::Accent,
                 true,
             )
@@ -2201,25 +2260,108 @@ impl NativeApp {
             }
             ui.add_space(2.0);
             ui.vertical_centered(|ui| {
-                ui.label(RichText::new(caption).size(11.0).color(MUTED()));
+                ui.label(RichText::new(caption).size(12.0).color(MUTED()));
             });
-            let recovery = actionable_log_hint(&self.status)
-                .or_else(|| self.log.lines().last().and_then(actionable_log_hint));
-            if let Some(solution) = recovery {
-                ui.add_space(6.0);
-                egui::Frame::new()
-                    .fill(tint(WARN(), 20))
-                    .stroke(Stroke::new(1.0_f32, tint(WARN(), 70)))
-                    .corner_radius(egui::CornerRadius::same(9))
-                    .inner_margin(egui::Margin::symmetric(10, 7))
-                    .show(ui, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            app_icon(ui, AppIcon::Warning, 14.0, WARN());
-                            ui.label(RichText::new(solution).size(11.0).color(TEXT_SOFT()));
-                        });
-                    });
-            }
+            self.running_row(ui);
+            self.notices(ui);
         });
+    }
+
+    /// Speed, time left, current file and Stop, right under the bar: during a
+    /// copy they are what the operator looks for, so they cannot sit below the
+    /// fold.
+    fn running_row(&mut self, ui: &mut egui::Ui) {
+        if self.current_job_id.is_none() {
+            return;
+        }
+        ui.add_space(4.0);
+        let mut stop = false;
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                stop = ui
+                    .push_id("hero_stop", |ui| {
+                        ui.add(styled_button(
+                            tr("job.stop"),
+                            ButtonTone::Solid,
+                            0.0,
+                            WEIGHT_SEMIBOLD,
+                        ))
+                        .on_hover_text(tr("job.stop_hover"))
+                        .clicked()
+                    })
+                    .inner;
+                ui.add_space(8.0);
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let Some(progress) = &self.current_progress else {
+                        ui.label(
+                            RichText::new(self.display_status())
+                                .size(13.0)
+                                .color(TEXT_SOFT()),
+                        );
+                        return;
+                    };
+                    ui.spacing_mut().item_spacing.x = 16.0;
+                    ui.label(sf_text(
+                        trf("hero.time_left", &[("eta", &progress.eta_label())]),
+                        13.0,
+                        WEIGHT_SEMIBOLD,
+                        TEXT(),
+                    ));
+                    ui.label(
+                        RichText::new(progress.mbps_label())
+                            .size(13.0)
+                            .color(TEXT_SOFT()),
+                    );
+                    if progress.file_count > 0 {
+                        ui.label(
+                            RichText::new(trf(
+                                "hero.file_count",
+                                &[
+                                    ("n", &progress.file_index.to_string()),
+                                    ("total", &progress.file_count.to_string()),
+                                ],
+                            ))
+                            .size(13.0)
+                            .color(TEXT_SOFT()),
+                        );
+                    }
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&progress.file)
+                                .size(12.0)
+                                .color(MUTED())
+                                .monospace(),
+                        )
+                        .truncate(),
+                    );
+                });
+            });
+        });
+        if stop {
+            self.request_stop();
+        }
+    }
+
+    /// What went wrong and what to do, next to the button it affects.
+    fn notices(&mut self, ui: &mut egui::Ui) {
+        if let Some(source) = self.failed_before.clone() {
+            let text = trf("hero.failed_before", &[("source", &source)]);
+            if notice_box(ui, FAIL(), &text, Some(tr("hero.dismiss"))) {
+                self.failed_before = None;
+            }
+        }
+        if let Some((tone, text)) = self.notice() {
+            let color = if tone == StatusTone::Fail {
+                FAIL()
+            } else {
+                WARN()
+            };
+            let button = self.ingest_failed().then(|| tr("hero.see_log"));
+            if notice_box(ui, color, &text, button) {
+                self.ingest_details_open = true;
+                self.reveal_log = true;
+            }
+        }
     }
 
     pub(crate) fn job_card(&mut self, ui: &mut egui::Ui) {
@@ -2334,15 +2476,15 @@ impl NativeApp {
                                 // this renders glued ("120 MB/s·ETA 3m").
                                 ui.label(
                                     RichText::new(progress.mbps_label())
-                                        .size(11.5)
+                                        .size(12.0)
                                         .color(MUTED()),
                                 );
                                 ui.add_space(5.0);
-                                ui.label(RichText::new("·").size(11.5).color(FAINT()));
+                                ui.label(RichText::new("·").size(12.0).color(FAINT()));
                                 ui.add_space(5.0);
                                 ui.label(
                                     RichText::new(format!("ETA {}", progress.eta_label()))
-                                        .size(11.5)
+                                        .size(12.0)
                                         .color(MUTED()),
                                 );
                                 ui.with_layout(
@@ -2351,7 +2493,7 @@ impl NativeApp {
                                         ui.add(
                                             egui::Label::new(
                                                 RichText::new(progress.file)
-                                                    .size(11.5)
+                                                    .size(12.0)
                                                     .color(MUTED())
                                                     .monospace(),
                                             )
@@ -2375,7 +2517,8 @@ impl NativeApp {
                 // 180 content floor always; with a fill budget, grow to it
                 // (26 = 12px vertical margins x2 + hairline + rounding slack).
                 ui.set_min_height((fill_budget - 26.0).max(180.0));
-                ui.horizontal(|ui| {
+                let reveal = std::mem::take(&mut self.reveal_log);
+                let title = ui.horizontal(|ui| {
                     panel_icon(ui, "terminal");
                     eyebrow(ui, tr("log.title"));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2384,22 +2527,25 @@ impl NativeApp {
                                 "log.line_count",
                                 &[("count", &log_line_count(&self.log).to_string())],
                             ))
-                            .size(11.0)
+                            .size(12.0)
                             .color(MUTED()),
                         );
                         ui.add_space(8.0);
                         self.auto_badge(ui, "Auto");
                     });
                 });
+                if reveal {
+                    title.response.scroll_to_me(Some(egui::Align::Min));
+                }
                 ui.add_space(8.0);
-                if let Some(hint) = actionable_log_hint(&self.log) {
+                if let Some(hint) = log_hint(&self.log) {
                     egui::Frame::new()
                         .fill(tint(ACCENT(), 18))
                         .stroke(Stroke::new(1.0_f32, tint(ACCENT(), 55)))
                         .corner_radius(egui::CornerRadius::same(8))
                         .inner_margin(egui::Margin::symmetric(10, 8))
                         .show(ui, |ui| {
-                            ui.label(sf_text(tr("solution.title"), 11.0, WEIGHT_BOLD, ACCENT()));
+                            ui.label(sf_text(tr("solution.title"), 12.0, WEIGHT_BOLD, ACCENT()));
                             ui.add_space(3.0);
                             ui.label(RichText::new(hint).size(12.0).color(TEXT_SOFT()));
                         });
@@ -2423,8 +2569,8 @@ impl NativeApp {
                                 "log.earlier_lines",
                                 &[("count", &tail_start.to_string())],
                             ))
-                            .size(11.0)
-                            .color(FAINT()),
+                            .size(12.0)
+                            .color(MUTED()),
                         );
                     }
                     for line in &lines[tail_start..] {
@@ -2491,7 +2637,7 @@ impl NativeApp {
                     .corner_radius(egui::CornerRadius::same(8)),
                 );
                 if save.clicked() && self.save_current_config() {
-                    self.status = tr("status.config_saved").to_string();
+                    self.set_status(StatusTone::Idle, tr("status.config_saved"));
                 }
                 ui.add_space(8.0);
                 // capture the current config as a named user

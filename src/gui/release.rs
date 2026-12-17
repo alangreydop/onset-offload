@@ -60,12 +60,12 @@ impl NativeApp {
 
     pub(crate) fn release_card(&mut self) {
         if !self.release_ready() {
-            self.status = tr("gate.blocked_status").to_string();
+            self.set_status(StatusTone::Warn, tr("gate.blocked_status"));
             self.append_log_line(tr("gate.blocked_log"));
             return;
         }
         self.released = true;
-        self.status = tr("gate.released_status").to_string();
+        self.set_status(StatusTone::Ok, tr("gate.released_status"));
         self.append_log_line(tr("gate.released_log"));
     }
 
@@ -160,7 +160,7 @@ impl NativeApp {
                 ui.set_width(ui.available_width());
                 ui.vertical_centered(|ui| {
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(sf_text(tr("gate.strip_prefix"), 11.0, WEIGHT_BOLD, color));
+                        ui.label(sf_text(tr("gate.strip_prefix"), 12.0, WEIGHT_BOLD, color));
                         ui.add_space(10.0);
                         ui.label(sf_text(message, 12.0, WEIGHT_MEDIUM, color));
                     });

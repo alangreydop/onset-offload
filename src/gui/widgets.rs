@@ -47,26 +47,116 @@ pub(crate) fn log_line_count(log: &str) -> usize {
     log.lines().filter(|line| !line.trim().is_empty()).count()
 }
 
-/// Reference log severity coloring: fail red, warnings orange, verified green,
-/// everything else soft. Keyword-based over the engine's Spanish output.
-pub(crate) fn log_line_color(line: &str) -> Color32 {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LogSeverity {
+    Fail,
+    Warn,
+    Ok,
+    Plain,
+}
+
+/// Severity of one engine log line. The engine writes in Spanish or in
+/// English, so both vocabularies count, whatever the window's language is.
+pub(crate) fn log_severity(line: &str) -> LogSeverity {
+    const FAIL_WORDS: [&str; 13] = [
+        "error",
+        "fallo",
+        "fallid",
+        "failed",
+        "failure",
+        "mismatch",
+        "unstable",
+        "incomplet",
+        "no verifica",
+        "no cabe",
+        "does not fit",
+        "no liberar",
+        "not release",
+    ];
+    const WARN_WORDS: [&str; 5] = ["aviso", "warn", "timeout", "falta", "missing"];
+    const OK_WORDS: [&str; 8] = [
+        " ok",
+        "✓",
+        "verificad",
+        "verified",
+        "sellado",
+        "sealed",
+        "liberad",
+        "complet",
+    ];
     let lower = line.to_lowercase();
-    if lower.contains("error") || lower.contains("fallo") || lower.contains("no cabe") {
-        FAIL()
-    } else if lower.contains("aviso") || lower.contains("warn") || lower.contains("timeout") {
-        WARN()
-    } else if lower.contains(" ok")
-        || lower.starts_with("ok")
-        || lower.contains("✓")
-        || lower.contains("verificad")
-        || lower.contains("sellado")
-        || lower.contains("liberad")
-        || lower.contains("completa")
-    {
-        OK()
+    // A count of zero is good news: "failed : 0", "0 errores".
+    let zero = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|word| word == "0")
+        && !lower
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|word| word != "0" && word.parse::<u64>().is_ok());
+    let has = |words: &[&str]| words.iter().any(|word| lower.contains(word));
+    if has(&FAIL_WORDS) {
+        if zero && !lower.starts_with("error") {
+            LogSeverity::Plain
+        } else {
+            LogSeverity::Fail
+        }
+    } else if has(&WARN_WORDS) {
+        LogSeverity::Warn
+    } else if lower.starts_with("ok") || has(&OK_WORDS) {
+        LogSeverity::Ok
     } else {
-        TEXT_SOFT()
+        LogSeverity::Plain
     }
+}
+
+pub(crate) fn log_line_color(line: &str) -> Color32 {
+    match log_severity(line) {
+        LogSeverity::Fail => ink(FAIL()),
+        LogSeverity::Warn => ink(WARN()),
+        LogSeverity::Ok => ink(OK()),
+        LogSeverity::Plain => TEXT_SOFT(),
+    }
+}
+
+/// The log without its opening block, which repeats the command. Its options
+/// and folder names are not something the engine said.
+fn engine_lines(log: &str) -> impl Iterator<Item = &str> {
+    let body = match log.strip_prefix("Comando:") {
+        Some(rest) => rest.split_once("\n\n").map_or("", |(_, body)| body),
+        None => log,
+    };
+    body.lines().map(str::trim)
+}
+
+/// What went wrong, for the notice under the ingest button: the engine's
+/// final error with the detail it puts on the next lines or, without one, the
+/// first line that reports a failure. The closing banner ("*** … ***") only
+/// says that something did.
+pub(crate) fn failure_text(log: &str) -> Option<String> {
+    const MAX: usize = 300;
+    let lines: Vec<&str> = engine_lines(log)
+        .filter(|line| !line.is_empty() && !line.starts_with("***"))
+        .collect();
+    let text = match lines.iter().rposition(|line| line.starts_with("ERROR:")) {
+        Some(at) => lines[at..lines.len().min(at + 3)].join("\n"),
+        None => lines
+            .iter()
+            .find(|line| log_severity(line) == LogSeverity::Fail)?
+            .to_string(),
+    };
+    Some(if text.chars().count() > MAX {
+        format!("{}…", text.chars().take(MAX).collect::<String>())
+    } else {
+        text
+    })
+}
+
+/// What to do about a failure. Only the failure decides: a warning elsewhere
+/// in the log must not choose the advice. A log without one (the preflight
+/// list) is read whole, except for the command.
+pub(crate) fn log_hint(log: &str) -> Option<&'static str> {
+    let text =
+        failure_text(log).unwrap_or_else(|| engine_lines(log).collect::<Vec<_>>().join("\n"));
+    panels::actionable_log_hint(&text)
 }
 
 pub(crate) fn bytes_capacity_label(card: &crate::gui_model::DiskCardState) -> String {
@@ -208,7 +298,7 @@ pub(crate) fn disk_card(
         ),
         egui::Align2::LEFT_CENTER,
         &card.name,
-        egui::FontId::new(12.5, weight_family(WEIGHT_SEMIBOLD)),
+        egui::FontId::new(14.0, weight_family(WEIGHT_SEMIBOLD)),
         TEXT(),
     );
     painter.text(
@@ -218,7 +308,7 @@ pub(crate) fn disk_card(
         ),
         egui::Align2::LEFT_CENTER,
         bytes_capacity_label(card),
-        egui::FontId::new(10.5, egui::FontFamily::Proportional),
+        egui::FontId::new(12.0, egui::FontFamily::Proportional),
         MUTED(),
     );
     response
@@ -254,7 +344,12 @@ fn draw_empty_assignment_target(
     helper: &str,
     color: Color32,
 ) {
-    let center = egui::pos2(rect.center().x, rect.center().y - 8.0);
+    let center = if role == crate::gui_model::DiskRole::Source {
+        egui::pos2(rect.center().x, rect.center().y - 8.0)
+    } else {
+        // Below the slot's own title.
+        egui::pos2(rect.center().x, rect.center().y + 7.0)
+    };
     if role == crate::gui_model::DiskRole::Source {
         draw_media_thumbnail(
             painter,
@@ -270,13 +365,13 @@ fn draw_empty_assignment_target(
     let helper_offset = if role == crate::gui_model::DiskRole::Source {
         46.0
     } else {
-        31.0
+        23.0
     };
     painter.text(
         egui::pos2(rect.center().x, center.y + helper_offset),
         egui::Align2::CENTER_TOP,
         helper,
-        egui::FontId::new(11.0, egui::FontFamily::Proportional),
+        egui::FontId::new(12.0, egui::FontFamily::Proportional),
         color,
     );
 }
@@ -327,7 +422,7 @@ pub(crate) fn assignment_slot(
     let (fill, stroke, text_color) = match visual {
         SlotVisualState::Valid => (tint(color, 48), Stroke::new(2.0_f32, color), TEXT()),
         SlotVisualState::Warning => (tint(WARN(), 28), Stroke::new(1.5_f32, WARN()), TEXT()),
-        SlotVisualState::Invalid => (tint(FAIL(), 34), Stroke::new(2.0_f32, FAIL()), FAIL()),
+        SlotVisualState::Invalid => (tint(FAIL(), 34), Stroke::new(2.0_f32, FAIL()), ink(FAIL())),
         SlotVisualState::Assigned => (
             tint(color, 24),
             Stroke::new(1.0_f32, tint(color, 128)),
@@ -382,7 +477,7 @@ pub(crate) fn assignment_slot(
         response.rect.left_top() + egui::vec2(14.0, 14.0),
         egui::Align2::LEFT_TOP,
         format!("{label}{optional}"),
-        egui::FontId::new(12.5, weight_family(WEIGHT_SEMIBOLD)),
+        egui::FontId::new(14.0, weight_family(WEIGHT_SEMIBOLD)),
         text_color,
     );
     if let Some(card) = &slot.card {
@@ -398,17 +493,17 @@ pub(crate) fn assignment_slot(
             media_state,
         );
         painter.text(
-            response.rect.left_top() + egui::vec2(82.0, 50.0),
+            response.rect.left_top() + egui::vec2(82.0, 43.0),
             egui::Align2::LEFT_TOP,
             &card.name,
-            egui::FontId::new(12.5, weight_family(WEIGHT_SEMIBOLD)),
+            egui::FontId::new(14.0, weight_family(WEIGHT_SEMIBOLD)),
             TEXT(),
         );
         painter.text(
-            response.rect.left_top() + egui::vec2(82.0, 70.0),
+            response.rect.left_top() + egui::vec2(82.0, 64.0),
             egui::Align2::LEFT_TOP,
             bytes_capacity_label(card),
-            egui::FontId::new(10.5, egui::FontFamily::Proportional),
+            egui::FontId::new(12.0, egui::FontFamily::Proportional),
             MUTED(),
         );
         if let Some(conflict) = &slot.conflict {
@@ -417,7 +512,7 @@ pub(crate) fn assignment_slot(
                 response.rect.left_top()
                     + egui::vec2(
                         if compact_warning { 82.0 } else { 14.0 },
-                        if compact_warning { 91.0 } else { 112.0 },
+                        if compact_warning { 90.0 } else { 112.0 },
                     ),
                 egui::vec2(15.0, 15.0),
             );
@@ -434,15 +529,15 @@ pub(crate) fn assignment_slot(
                 warning_rect.right_center() + egui::vec2(5.0, 0.0),
                 egui::Align2::LEFT_CENTER,
                 assignment_conflict_label(conflict),
-                egui::FontId::new(10.0, weight_family(WEIGHT_SEMIBOLD)),
-                warning_color,
+                egui::FontId::new(12.0, weight_family(WEIGHT_SEMIBOLD)),
+                ink(warning_color),
             );
         } else {
             painter.text(
                 response.rect.left_bottom() + egui::vec2(14.0, -14.0),
                 egui::Align2::LEFT_BOTTOM,
                 compact_board_path(&card.project_path),
-                egui::FontId::new(10.0, egui::FontFamily::Monospace),
+                egui::FontId::new(12.0, egui::FontFamily::Monospace),
                 MUTED(),
             );
         }
@@ -475,9 +570,50 @@ pub(crate) fn status_icon_chip(ui: &mut egui::Ui, icon: AppIcon, label: &str, co
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 5.0;
                 app_icon(ui, icon, 14.0, color);
-                ui.label(sf_text(label, 11.0, WEIGHT_SEMIBOLD, color));
+                ui.label(sf_text(label, 12.0, WEIGHT_SEMIBOLD, color));
             });
         });
+}
+
+/// A tinted box with a message and, optionally, one button. Returns whether
+/// the button was clicked.
+pub(crate) fn notice_box(
+    ui: &mut egui::Ui,
+    color: Color32,
+    text: &str,
+    button: Option<&str>,
+) -> bool {
+    ui.add_space(6.0);
+    let mut clicked = false;
+    egui::Frame::new()
+        .fill(tint(color, 20))
+        .stroke(Stroke::new(1.0_f32, tint(color, 70)))
+        .corner_radius(egui::CornerRadius::same(9))
+        .inner_margin(egui::Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                app_icon(ui, AppIcon::Warning, 16.0, color);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if let Some(button) = button {
+                        clicked = ui
+                            .add(styled_button(
+                                button,
+                                ButtonTone::Solid,
+                                0.0,
+                                WEIGHT_SEMIBOLD,
+                            ))
+                            .clicked();
+                    }
+                    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                        ui.add(
+                            egui::Label::new(RichText::new(text).size(13.0).color(TEXT())).wrap(),
+                        );
+                    });
+                });
+            });
+        });
+    clicked
 }
 
 pub(crate) fn status_text_chip(ui: &mut egui::Ui, label: &str, color: Color32) {
@@ -487,7 +623,7 @@ pub(crate) fn status_text_chip(ui: &mut egui::Ui, label: &str, color: Color32) {
         .corner_radius(egui::CornerRadius::same(9))
         .inner_margin(egui::Margin::symmetric(17, 7))
         .show(ui, |ui| {
-            ui.label(sf_text(label, 10.5, WEIGHT_SEMIBOLD, color));
+            ui.label(sf_text(label, 12.0, WEIGHT_SEMIBOLD, color));
         });
 }
 
@@ -500,7 +636,7 @@ pub(crate) fn status_text_chip(ui: &mut egui::Ui, label: &str, color: Color32) {
 /// ("Volúmenes", "Plan de Ingesta", the Edición Avanzada group captions,
 /// etc.) — the source strings themselves must already be Title Case.
 pub(crate) fn eyebrow(ui: &mut egui::Ui, text: &str) {
-    ui.label(sf_text(text, 11.0, WEIGHT_SEMIBOLD, MUTED()));
+    ui.label(sf_text(text, 12.0, WEIGHT_SEMIBOLD, MUTED()));
 }
 
 /// `icon`: one of the 6 design-v3 panel-caption icon names (guideline 08),
@@ -554,7 +690,7 @@ pub(crate) fn collapsible_header_row(
             egui::Align2::RIGHT_CENTER,
             trailing,
             egui::FontId::new(12.0, egui::FontFamily::Proportional),
-            ACCENT(),
+            ink(ACCENT()),
         );
     }
     response
@@ -629,7 +765,7 @@ pub(crate) fn chip_response(
 /// for path-like values (folder structure fields).
 pub(crate) fn advanced_field(ui: &mut egui::Ui, label: &str, value: &mut String, mono: bool) {
     ui.vertical(|ui| {
-        ui.label(RichText::new(label).size(11.0).color(MUTED()));
+        ui.label(RichText::new(label).size(12.0).color(MUTED()));
         ui.add_space(SPACE_1);
         let width = ui.available_width();
         let font = if mono {
@@ -654,7 +790,7 @@ pub(crate) fn advanced_field(ui: &mut egui::Ui, label: &str, value: &mut String,
 pub(crate) fn narrow_advanced_field(ui: &mut egui::Ui, label: &str, value: &mut String) {
     ui.vertical(|ui| {
         ui.set_max_width(96.0);
-        ui.add(egui::Label::new(RichText::new(label).size(11.0).color(MUTED())).wrap());
+        ui.add(egui::Label::new(RichText::new(label).size(12.0).color(MUTED())).wrap());
         ui.add_space(SPACE_1);
         ui.add(
             egui::TextEdit::singleline(value)
@@ -922,9 +1058,9 @@ pub(crate) fn hero_button(label: &str, tone: ButtonTone) -> egui::Button<'static
 /// glued these pairs into "Libre0 GB" — so the gap lives HERE, explicit,
 /// immune to whatever spacing the context inherited.
 pub(crate) fn metric_pair(ui: &mut egui::Ui, label: &str, value: &str) {
-    ui.label(RichText::new(label).size(11.0).color(MUTED()));
+    ui.label(RichText::new(label).size(12.0).color(MUTED()));
     ui.add_space(5.0);
-    ui.label(sf_text(value, 11.0, WEIGHT_SEMIBOLD, TEXT_SOFT()));
+    ui.label(sf_text(value, 12.0, WEIGHT_SEMIBOLD, TEXT_SOFT()));
 }
 
 /// One stat of the pre-ingest plan's header row (Shootday / Roll resuelto /
@@ -936,7 +1072,7 @@ pub(crate) fn metric_pair(ui: &mut egui::Ui, label: &str, value: &str) {
 pub(crate) fn plan_stat(ui: &mut egui::Ui, label: &str, value: &str) {
     ui.vertical(|ui| {
         ui.add(
-            egui::Label::new(RichText::new(label).size(11.0).color(MUTED()))
+            egui::Label::new(RichText::new(label).size(12.0).color(MUTED()))
                 .wrap_mode(egui::TextWrapMode::Extend),
         );
         ui.add(
@@ -949,7 +1085,7 @@ pub(crate) fn plan_stat(ui: &mut egui::Ui, label: &str, value: &str) {
 pub(crate) fn summary_chip(ui: &mut egui::Ui, label: &str, value: String) {
     ui.vertical(|ui| {
         ui.add(
-            egui::Label::new(sf_text(label, 11.0, WEIGHT_SEMIBOLD, MUTED()))
+            egui::Label::new(sf_text(label, 12.0, WEIGHT_SEMIBOLD, MUTED()))
                 .wrap_mode(egui::TextWrapMode::Extend),
         );
         ui.add_space(3.0);
@@ -968,7 +1104,7 @@ pub(crate) fn chip_label(ui: &mut egui::Ui, text: &str, color: Color32) {
         .corner_radius(egui::CornerRadius::same(6))
         .inner_margin(egui::Margin::symmetric(9, 3))
         .show(ui, |ui| {
-            ui.label(sf_text(text, 11.0, WEIGHT_BOLD, color));
+            ui.label(sf_text(text, 12.0, WEIGHT_BOLD, color));
         });
 }
 
