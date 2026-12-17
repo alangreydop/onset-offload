@@ -581,6 +581,10 @@ pub static ES: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| 
             "release.gate_unfilled",
             "{n} items del gate sin rellenar en el workflow_log de {roll} ({root})",
         ),
+        (
+            "release.gate_failed",
+            "«{item}» está marcado FAIL en el workflow_log de {roll} ({root})",
+        ),
         ("release.report_invalid", "report de {roll} en {root}: {err}"),
         (
             "release.no_rolls",
@@ -1105,6 +1109,10 @@ pub static EN: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| 
         (
             "release.gate_unfilled",
             "{n} gate items unfilled in the workflow_log for {roll} ({root})",
+        ),
+        (
+            "release.gate_failed",
+            "\"{item}\" is marked FAIL in the workflow_log for {roll} ({root})",
         ),
         ("release.report_invalid", "report for {roll} in {root}: {err}"),
         (

@@ -12,6 +12,9 @@ Es una aplicación de escritorio y una herramienta de terminal, escrita en Rust.
 
 [Instalación](#instalación) · [Cómo se usa](#cómo-se-usa) · [Qué comprueba](#qué-comprueba) · [Estado del proyecto](#estado-del-proyecto) · [Colaborar](#colaborar)
 
+> [!WARNING]
+> **Si compilaste Onset Offload antes de la versión 0.1.1 (17 de diciembre de 2026), actualízalo antes de volver a usarlo.** En esas versiones, **Deshacer** podía borrar otra tarjeta distinta, copiada en la misma jornada justo después de la que paraste. Además, las comprobaciones finales podían dar por buenos archivos que no habían leído. Las dos cosas están corregidas en la 0.1.1: mira el [registro de cambios](CHANGELOG.md). Si ya formateaste alguna tarjeta después de usar Deshacer, comprueba que sus archivos siguen en los dos discos.
+
 ## Para quién es
 
 - **DIT y data wranglers** que responden del material y necesitan una prueba de que cada copia está bien.
@@ -81,13 +84,15 @@ onset-offload workflow release-verify \
   --date 2026-12-16 --episode-block EP101 --day Day01 --unit MU
 ```
 
+Añade `--source /Volumes/CARD_A` para leer también la tarjeta y comprobar que todo lo que tiene está en las dos copias.
+
 Los nombres de las cámaras y de las carpetas son los de tu proyecto. Ejecuta `onset-offload project init` y edita el archivo que crea.
 
 La aplicación está en español y en inglés. El español es el idioma por defecto.
 
 ## Estado del proyecto
 
-Versión 0.1, la primera pública. El desarrollo empezó antes que este repositorio; el historial anterior es privado porque nombra producciones reales. Consulta los [cambios](CHANGELOG.md) (en inglés).
+Versión 0.1.1. El desarrollo empezó antes que este repositorio; el historial anterior es privado porque nombra producciones reales. Consulta los [cambios](CHANGELOG.md) (en inglés).
 
 - El autor usa la aplicación en rodajes reales. **El motor de copia se ha reescrito para esta versión pública y todavía no ha estado en un rodaje.** Hasta entonces, ten una segunda forma de comprobar tus copias.
 - Está desarrollada y probada en macOS. Hay código para Windows y Linux, pero esta versión no se ha probado ahí.

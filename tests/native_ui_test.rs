@@ -1619,23 +1619,26 @@ fn only_a_verified_ingest_job_marks_the_copy_verified() {
     // running Release Check alone could silently unlock card release with
     // zero human sign-off. Only a genuinely verified copy may unlock it.
     use onset_offload::gui_model::{job_marks_copy_verified, NativeAction};
-    assert!(job_marks_copy_verified(
-        Some(NativeAction::Ingest),
-        "finished"
-    ));
-    assert!(job_marks_copy_verified(
-        Some(NativeAction::ReleaseVerify),
-        "finished"
-    ));
-    assert!(!job_marks_copy_verified(
-        Some(NativeAction::ReleaseCheck),
-        "finished"
-    ));
-    assert!(!job_marks_copy_verified(
-        Some(NativeAction::Ingest),
-        "failed"
-    ));
-    assert!(!job_marks_copy_verified(None, "finished"));
+    // The command each button really builds, with a card that is mounted.
+    let card = tempfile::tempdir().unwrap();
+    let mut config = default_config();
+    config["source"] = serde_json::json!(card.path().to_string_lossy());
+    let marks = |config: &serde_json::Value, action: NativeAction, status: &str| {
+        job_marks_copy_verified(Some(action), status, &action.runner_args(config))
+    };
+    config["copy_plan_b"] = serde_json::json!(true);
+    assert!(marks(&config, NativeAction::Ingest, "finished"));
+    assert!(marks(&config, NativeAction::ReleaseVerify, "finished"));
+    assert!(!marks(&config, NativeAction::ReleaseCheck, "finished"));
+    assert!(!marks(&config, NativeAction::Ingest, "failed"));
+    assert!(!job_marks_copy_verified(None, "finished", &[]));
+
+    // With the verified copy switched off, nothing was copied.
+    config["copy_plan_b"] = serde_json::json!(false);
+    assert!(!marks(&config, NativeAction::Ingest, "finished"));
+    // With the card gone, only the discs were read.
+    config["source"] = serde_json::json!("/nonexistent/card");
+    assert!(!marks(&config, NativeAction::ReleaseVerify, "finished"));
 }
 
 #[test]

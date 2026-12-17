@@ -71,16 +71,16 @@ pub struct VerifyResult {
     pub extra_paths: Vec<String>,
 }
 
-fn iter_files(roll_dir: &Path) -> Vec<(PathBuf, String)> {
-    // ASC MHL walker skips hidden entries plus the ascmhl dir itself.
-    // Wave 2: strict walker rejects symlinks in the roll inventory.
-    collect_files_strict(roll_dir, true, &["ascmhl"], LinkPolicy::RejectAll)
-        .unwrap_or_else(|_| Vec::new())
+/// Every file of the roll an MHL must list: all that the copy brings, hidden
+/// camera files included. Only system junk and the `ascmhl` dir are left out.
+/// A symlink or an unreadable folder is an error, never a shorter list.
+pub fn roll_files(roll_dir: &Path) -> std::io::Result<Vec<(PathBuf, String)>> {
+    collect_files_strict(roll_dir, false, &["ascmhl"], LinkPolicy::RejectAll)
 }
 
 fn collect_hashes(roll_dir: &Path) -> Result<Vec<HashEntry>> {
     let mut entries = Vec::new();
-    for (path, rel) in iter_files(roll_dir) {
+    for (path, rel) in roll_files(roll_dir)? {
         let meta = std::fs::metadata(&path)?;
         entries.push(HashEntry {
             relative_path: rel,
@@ -323,7 +323,7 @@ pub fn verify(roll_dir: &Path, roll: &str, mhl: Option<&Path>) -> Result<VerifyR
         .iter()
         .map(|entry| entry.relative_path.as_str())
         .collect();
-    let extras: Vec<String> = iter_files(roll_dir)
+    let extras: Vec<String> = roll_files(roll_dir)?
         .into_iter()
         .map(|(_, rel)| rel)
         .filter(|rel| !listed.contains(rel.as_str()))

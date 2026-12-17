@@ -1097,14 +1097,17 @@ pub fn ingest_policy(confirm_ingest: impl FnOnce() -> bool) -> bool {
 /// design (AGENTS.md: "release-check NUNCA firma el gate") and exits 0 even
 /// with an UNFILLED Card Release Gate checklist (an unfilled item is an
 /// "aviso", not a "falta" — see `release_check::release_check_findings`).
-/// Only a job that actually performed and verified the dual-destination copy
-/// may unlock release; running the read-only check must never do it alone.
-pub fn job_marks_copy_verified(action: Option<NativeAction>, status: &str) -> bool {
-    status == "finished"
-        && matches!(
-            action,
-            Some(NativeAction::Ingest | NativeAction::ReleaseVerify)
-        )
+/// Only a job that read THIS card and matched it with its copies may unlock
+/// release. The command it ran says so: an ingest without `--copy-plan-b`
+/// copies nothing, and a full verification without `--source` only proves that
+/// the discs are intact, not that the card is on them.
+pub fn job_marks_copy_verified(action: Option<NativeAction>, status: &str, cmd: &[String]) -> bool {
+    let proof = match action {
+        Some(NativeAction::Ingest) => "--copy-plan-b",
+        Some(NativeAction::ReleaseVerify) => "--source",
+        _ => return false,
+    };
+    status == "finished" && cmd.iter().any(|arg| arg == proof)
 }
 
 /// Auditoría B05 (2026-07-09): huella de la IDENTIDAD de la ingesta en el

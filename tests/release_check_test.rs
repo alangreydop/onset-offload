@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use onset_offload::ascmhl;
 use onset_offload::project::LayoutSpec;
-use onset_offload::release_check::release_check_findings;
+use onset_offload::release_check::{release_check_findings, release_verify, Card};
 
 const SHOOTDAY: &str = "20260612_EP101_Day02_MU";
 const PRE: &str = "20260612_EP101_Day02_MU";
@@ -427,4 +427,87 @@ fn fresh_verify_detects_same_size_mutation() {
         verify_result.is_err() || verify_result.as_ref().map(|r| r.mismatch).unwrap_or(0) > 0,
         "fresh full verify must detect a same-size bit flip — structural check alone is insufficient"
     );
+}
+
+// --- full verification and the hand-filled checklist -----------------------
+
+/// A complete day with one roll on both roots; `gate` fills its checklist row.
+fn day_with_gate(tmp: &Path, gate: &str) -> Vec<PathBuf> {
+    let roots = vec![tmp.join("primary"), tmp.join("backup")];
+    for root in &roots {
+        build_camera_roll(root, SHOOTDAY, "B_CAM_A001", true);
+        let log = root
+            .join("09_REPORTS")
+            .join(SHOOTDAY)
+            .join("B_CAM/B_CAM_A001/workflow_log.md");
+        let text = fs::read_to_string(&log).unwrap();
+        fs::write(&log, text.replace("PASS / FAIL / N/A", gate)).unwrap();
+    }
+    roots
+}
+
+#[test]
+fn full_verification_reads_the_files_again() {
+    let tmp = tempfile::tempdir().unwrap();
+    let layout = LayoutSpec::default();
+    let roots = day_with_gate(tmp.path(), "PASS");
+    let check = || release_verify(&layout, &roots, SHOOTDAY, None, &mut |_| ());
+    let clean = check();
+    assert!(clean.clean(), "{clean:?}");
+    assert_eq!(clean.rehash.ok, 2);
+
+    let clip = roots[1]
+        .join("01_PRODUCTION")
+        .join(SHOOTDAY)
+        .join("Camera_Media/B_CAM_A001/A001C001.MXF");
+    fs::write(clip, b"0cf bytes").unwrap();
+    let damaged = check();
+    assert!(damaged.faltas.is_empty(), "the size still matches");
+    assert!(!damaged.clean());
+}
+
+#[test]
+fn full_verification_fails_when_the_card_is_not_in_the_copies() {
+    let tmp = tempfile::tempdir().unwrap();
+    let roots = day_with_gate(tmp.path(), "PASS");
+    let source = tmp.path().join("card");
+    mkdirs(&source);
+    let check = |body: &[u8]| {
+        fs::write(source.join("A001C001.MXF"), body).unwrap();
+        let card = Card {
+            source: &source,
+            roll: "auto",
+            media_kind: "camera",
+        };
+        release_verify(
+            &LayoutSpec::default(),
+            &roots,
+            SHOOTDAY,
+            Some(&card),
+            &mut |_| (),
+        )
+    };
+    assert!(check(b"ocf bytes").clean());
+    assert!(!check(b"new bytes").clean());
+}
+
+#[test]
+fn only_a_checklist_filled_with_pass_or_na_leaves_nothing_pending() {
+    for (gate, faltas, avisos) in [
+        ("PASS", 0, 0),
+        ("**n/a**", 0, 0),
+        ("FAIL", 2, 0),
+        ("PASS / FAIL / N/A", 0, 2),
+        ("PASS / FAIL", 0, 2),
+        ("", 0, 2),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let roots = day_with_gate(tmp.path(), gate);
+        let found = release_check_findings(&LayoutSpec::default(), &roots, SHOOTDAY);
+        assert_eq!(
+            (found.0.len(), found.1.len()),
+            (faltas, avisos),
+            "{gate}: {found:?}"
+        );
+    }
 }

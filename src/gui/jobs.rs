@@ -103,7 +103,11 @@ impl NativeApp {
             // P1.7: only a genuinely verified copy may unlock release —
             // ReleaseCheck is informational-only (AGENTS.md) and must never
             // flip this by itself. See `job_marks_copy_verified` doc.
-            if crate::gui_model::job_marks_copy_verified(self.current_job_action, status) {
+            let cmd: Vec<String> = job
+                .get("cmd")
+                .and_then(|value| serde_json::from_value(value.clone()).ok())
+                .unwrap_or_default();
+            if crate::gui_model::job_marks_copy_verified(self.current_job_action, status, &cmd) {
                 // Wave 3: el éxito del job solo se acredita si la identidad
                 // al COMPLETAR coincide con la identidad al LANZAR. Si el
                 // operador cambió cámara/roll/roots entre el lanzamiento y

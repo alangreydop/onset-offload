@@ -1015,6 +1015,16 @@ fn two_card_intakes_queue_and_land_in_order() {
         primary.join("01_PRODUCTION/20260705_EP101_Day01_MU/Sound_Media/S002/S002_0001.WAV");
     assert!(ocf_a.exists());
     assert!(ocf_b.exists());
+
+    // The runner told the engine where to declare its roll: without it, an
+    // undo could not tell this card from the next one.
+    let job = onset_offload::server::runner::get_job(&first_id);
+    let snapshot = std::path::PathBuf::from(job["snapshot"].as_str().unwrap());
+    let claim = onset_offload::undo::load_claim(&onset_offload::undo::claim_path(&snapshot))
+        .unwrap()
+        .expect("the job left no claim");
+    assert_eq!(claim.roll, "S001");
+    assert!(claim.completed);
 }
 
 /// mientras hay un job vivo la

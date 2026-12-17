@@ -213,36 +213,6 @@ pub fn day_camera_rolls(
     rolls
 }
 
-/// List camera and sound rolls for release verification.  Release proof must
-/// cover both Netflix-FI media trees, while proxy generation keeps using the
-/// camera-only helper above.
-pub fn day_media_rolls(
-    layout: &LayoutSpec,
-    grammar: &RollGrammar,
-    root: &Path,
-    shootday: &str,
-) -> Vec<(String, String)> {
-    let mut rolls = day_camera_rolls(layout, grammar, root, shootday)
-        .into_iter()
-        .map(|(_, roll)| (roll, "camera".to_string()))
-        .collect::<Vec<_>>();
-    let sound_media = layout
-        .production(root, shootday)
-        .join(&layout.sound_media_dir);
-    if let Ok(children) = std::fs::read_dir(sound_media) {
-        rolls.extend(children.flatten().filter_map(|entry| {
-            entry.path().is_dir().then(|| {
-                (
-                    entry.file_name().to_string_lossy().to_string(),
-                    "sound".to_string(),
-                )
-            })
-        }));
-    }
-    rolls.sort();
-    rolls
-}
-
 pub fn roll_prefix(grammar: &RollGrammar, camera: &str, media_kind: &str) -> String {
     if media_kind == "sound" {
         grammar.sound_prefix.clone()
@@ -1190,6 +1160,9 @@ pub struct CardIntakeRequest {
     /// Escape hatch for fastest-disk-first: keep the operator's
     /// primary/backup order even if the backup measures clearly faster.
     pub keep_root_order: bool,
+    /// Where to declare which roll this intake writes, so that an undo can
+    /// tell its files from those of any other card. Set by the job runner.
+    pub claim: Option<PathBuf>,
     /// Derived: "manual" or "auto:<requested>"; set by `run_card_intake`.
     pub roll_mode_value: String,
     /// Derived: the root-order decision lines for the workflow logs; set by
@@ -1632,7 +1605,68 @@ pub struct CardIntakeOutcome {
     pub proxies_generated: bool,
 }
 
+/// Everything the intake can write for its roll, on every destination.
+fn intake_claim(req: &CardIntakeRequest, roots: &[PathBuf], shootday: &str) -> crate::undo::Claim {
+    let layout = &req.project.layout;
+    let mut claim = crate::undo::Claim {
+        roll: req.roll.clone(),
+        ..Default::default()
+    };
+    for root in roots {
+        // The copy cleans the roll name; the reports use it as typed.
+        for roll in [req.roll.clone(), crate::common::safe_token(&req.roll)] {
+            claim.dirs.push(production_roll_dir(
+                layout,
+                root,
+                shootday,
+                &roll,
+                &req.media_kind,
+            ));
+            claim.dirs.push(report_dir(
+                layout,
+                root,
+                shootday,
+                &req.camera,
+                &roll,
+                &req.media_kind,
+            ));
+        }
+        claim.dirs.extend(proxy::roll_output_dirs(
+            layout,
+            &req.project.dailies,
+            root,
+            shootday,
+            &req.camera,
+            &req.roll,
+        ));
+        claim.files.extend(
+            offload::CHECKSUM_ALGOS
+                .iter()
+                .map(|algo| offload::checksum_path(layout, root, shootday, &req.roll, algo)),
+        );
+    }
+    claim
+}
+
+/// The copy matters more than its undo: a claim that cannot be written is
+/// reported, and the undo will refuse for lack of it.
+fn warn_claim(result: std::result::Result<(), String>) {
+    if let Err(err) = result {
+        println!("AVISO: este volcado no se podrá deshacer: {err}");
+    }
+}
+
 pub fn run_card_intake(req: &mut CardIntakeRequest) -> Result<CardIntakeOutcome> {
+    let outcome = card_intake_steps(req)?;
+    if let Some(path) = &req.claim {
+        warn_claim(crate::undo::update_claim(path, |claim| {
+            claim.completed = true
+        }));
+    }
+    Ok(outcome)
+}
+
+fn card_intake_steps(req: &mut CardIntakeRequest) -> Result<CardIntakeOutcome> {
     if !MEDIA_KINDS.contains(&req.media_kind.as_str()) {
         return Err(WorkflowError(format!(
             "--media-kind invalido: {}",
@@ -1705,6 +1739,13 @@ pub fn run_card_intake(req: &mut CardIntakeRequest) -> Result<CardIntakeOutcome>
         &source_files,
     )?;
 
+    if let Some(path) = &req.claim {
+        warn_claim(crate::undo::save_claim(
+            &intake_claim(req, &roots, &shootday),
+            path,
+        ));
+    }
+
     let mut newday_output = "(skipped)".to_string();
     if !req.skip_newday {
         let mut sections = Vec::new();
@@ -1754,6 +1795,11 @@ pub fn run_card_intake(req: &mut CardIntakeRequest) -> Result<CardIntakeOutcome>
             project: req.project.clone(),
         })
         .map_err(|e| WorkflowError(e.to_string()))?;
+        if let Some(path) = &req.claim {
+            warn_claim(crate::undo::update_claim(path, |claim| {
+                claim.manifests = summary.manifests.clone()
+            }));
+        }
         if summary.failed > 0 {
             return Err(WorkflowError(crate::strings::trf(
                 "engine.copy_failures",

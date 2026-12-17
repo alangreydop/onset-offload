@@ -1,6 +1,6 @@
 [package]
 name = "onset_offload"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "Verified camera-card offload, reports and proxies for film sets"
 license = "Apache-2.0"

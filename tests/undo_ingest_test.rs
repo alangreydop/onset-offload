@@ -108,6 +108,7 @@ fn request(card: &Path, primary: &Path, backup: &Path) -> workflow::CardIntakeRe
         expected_fps: None,
         verify_source: false,
         project: Project::default(),
+        claim: None,
         keep_root_order: true,
         roll_mode_value: String::new(),
         root_order_lines: Vec::new(),
@@ -171,7 +172,15 @@ fn undo_of_a_real_intake_restores_both_roots_and_frees_the_roll() {
     undo::save_snapshot(&undo::take_snapshot("job-1", &scopes), &snapshot_path).unwrap();
 
     let mut req = request(&card, &primary, &backup);
+    let claim_path = undo::claim_path(&snapshot_path);
+    req.claim = Some(claim_path.clone());
     workflow::run_card_intake(&mut req).unwrap();
+    // Stopped one instant before the end: everything written, nothing finished.
+    undo::update_claim(&claim_path, |claim| {
+        assert!(claim.completed, "a whole intake says it finished");
+        claim.completed = false;
+    })
+    .unwrap();
     let roll_dir = primary
         .join("01_PRODUCTION")
         .join(DAY)

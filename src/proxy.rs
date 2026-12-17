@@ -180,6 +180,28 @@ fn output_dir(req: &ProxyRequest, rung: &ProxyRung) -> Result<PathBuf, String> {
         .join(safe_token_or_untitled(&req.roll)))
 }
 
+/// Every folder where the proxies of one roll can land, one per ladder rung.
+pub fn roll_output_dirs(
+    layout: &crate::project::LayoutSpec,
+    dailies: &DailiesSpec,
+    root: &Path,
+    shootday: &str,
+    camera: &str,
+    roll: &str,
+) -> Vec<PathBuf> {
+    dailies
+        .ladder
+        .iter()
+        .map(|rung| {
+            layout
+                .dailies(root, shootday)
+                .join(ladder_folder_name(&rung.id))
+                .join(safe_token_or_untitled(camera))
+                .join(safe_token_or_untitled(roll))
+        })
+        .collect()
+}
+
 fn output_path(base_dir: &Path, clip_stem: &str, rung: &ProxyRung) -> PathBuf {
     let stem = safe_token_or_untitled(clip_stem);
     base_dir.join(format!("{stem}{}", ladder_suffix(rung)))

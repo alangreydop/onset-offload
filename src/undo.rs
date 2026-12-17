@@ -8,13 +8,20 @@
 //! `<app support>/jobs/<job_id>/snapshot.json`: if the destination was the wrong
 //! disk it gets no junk, and an undo never deletes its own evidence.
 //!
-//! Undo deletes, in each scope, the files that were NOT in the snapshot, then
-//! the dirs that did not exist, deepest first and only when empty. Guards:
+//! The snapshot covers the whole jornada, where other cards also land, so it
+//! cannot say whose a new file is. The engine does: once it has settled the
+//! roll, and before its first write, it leaves a CLAIM next to the snapshot
+//! with the exact folders and files of that roll (`--job-claim`).
+//!
+//! Undo deletes the files that were NOT in the snapshot and ARE in the claim,
+//! then the dirs that did not exist, deepest first and only when empty. Guards:
 //! (a) nothing in the snapshot is ever deleted; (b) a file modified after the
-//! job ended (+60 s) is kept — it may belong to a later intake into the same
-//! roll; (c) a live `.oo-ingest.lock` refuses the whole undo; (d) symlinks are
-//! never followed and nothing outside the registered scopes is touched.
-//! A finished (`ok`) intake is never undone.
+//! job ended (+60 s) is kept; (c) a live `.oo-ingest.lock` refuses the whole
+//! undo; (d) symlinks are never followed and nothing outside the registered
+//! scopes is touched; (e) a file outside the claim is kept; (f) with no claim,
+//! or when another copy left its manifest for the same roll, nothing is
+//! deleted: a retry skips the files already there, so they may be its only copy.
+//! A finished intake is never undone.
 //!
 //! Chosen over journaling every write because the intake has 100+ write sites
 //! across the crate; the snapshot is taken once
@@ -26,6 +33,8 @@ use std::path::{Component, Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 pub const SNAPSHOT_FILENAME: &str = "snapshot.json";
+/// Sits next to the snapshot; written by the engine, see [`Claim`].
+pub const CLAIM_FILENAME: &str = "claim.json";
 /// A file whose mtime is later than the job's end by more than this is kept.
 pub const LATE_WRITE_TOLERANCE_SECS: i64 = 60;
 const LOCK_FILENAME: &str = crate::offload::INGEST_LOCK_FILENAME;
@@ -60,6 +69,57 @@ pub struct Snapshot {
     /// `finished` / `failed` / `cancelled` once settled.
     pub status: Option<String>,
     pub scopes: Vec<Scope>,
+}
+
+/// What one intake declares as its own before it writes anything.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+pub struct Claim {
+    pub roll: String,
+    /// Folders that hold only this roll, on every destination.
+    pub dirs: Vec<PathBuf>,
+    /// Files of this roll in folders shared with other rolls.
+    pub files: Vec<PathBuf>,
+    /// Ingest manifests this job wrote.
+    pub manifests: Vec<PathBuf>,
+    /// The intake reached its end.
+    pub completed: bool,
+}
+
+impl Claim {
+    fn owns(&self, path: &Path) -> bool {
+        self.files.iter().any(|file| file == path)
+            || self.manifests.iter().any(|file| file == path)
+            || self.dirs.iter().any(|dir| path.starts_with(dir))
+    }
+}
+
+/// Where the claim of the job photographed at `snapshot` lives.
+pub fn claim_path(snapshot: &Path) -> PathBuf {
+    snapshot.with_file_name(CLAIM_FILENAME)
+}
+
+pub fn save_claim(claim: &Claim, path: &Path) -> Result<(), String> {
+    save_json(claim, path)
+}
+
+/// `Ok(None)` when the engine never wrote one.
+pub fn load_claim(path: &Path) -> Result<Option<Claim>, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str(&text)
+            .map(Some)
+            .map_err(|e| format!("registro ilegible {}: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("no se pudo leer {}: {e}", path.display())),
+    }
+}
+
+/// Change the claim at `path`, if there is one.
+pub fn update_claim(path: &Path, change: impl FnOnce(&mut Claim)) -> Result<(), String> {
+    let Some(mut claim) = load_claim(path)? else {
+        return Ok(());
+    };
+    change(&mut claim);
+    save_claim(&claim, path)
 }
 
 #[derive(Debug, Default, Clone)]
@@ -202,11 +262,15 @@ pub fn snapshot_path(job_id: &str) -> PathBuf {
 }
 
 pub fn save_snapshot(snapshot: &Snapshot, path: &Path) -> Result<(), String> {
+    save_json(snapshot, path)
+}
+
+fn save_json<T: Serialize>(value: &T, path: &Path) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let body = serde_json::to_string_pretty(snapshot).map_err(|e| e.to_string())?;
-    // Atomic: a crash mid-write must not leave a truncated snapshot.
+    let body = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
+    // Atomic: a crash mid-write must not leave a truncated file.
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, body).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, path).map_err(|e| e.to_string())
@@ -251,11 +315,42 @@ fn pid_alive(pid: u32) -> bool {
     }
 }
 
+/// Guard (f): does this manifest list files copied into one of the claimed
+/// folders? Compared without the mount point, which changes when a disk is
+/// mounted again. Unreadable counts as yes: it cannot be ruled out.
+fn manifest_mentions(path: &Path, claim: &Claim, root: &Path) -> bool {
+    let folders: Vec<Vec<Component>> = claim
+        .dirs
+        .iter()
+        .filter_map(|dir| dir.strip_prefix(root).ok())
+        .map(|rel| rel.components().collect())
+        .collect();
+    let Ok(mut reader) = csv::Reader::from_path(path) else {
+        return true;
+    };
+    let Ok(headers) = reader.headers().cloned() else {
+        return true;
+    };
+    let Some(column) = headers.iter().position(|name| name == "destination_path") else {
+        return true;
+    };
+    reader.records().any(|record| match record {
+        Ok(record) => record.get(column).is_some_and(|dest| {
+            let dest: Vec<Component> = Path::new(dest).components().collect();
+            folders.iter().any(|folder| {
+                dest.windows(folder.len())
+                    .any(|part| part == folder.as_slice())
+            })
+        }),
+        Err(_) => true,
+    })
+}
+
 /// Work out what an undo would delete. Reads the current destination trees;
 /// never deletes anything (this IS the `--dry-run`).
-pub fn plan_undo(snapshot: &Snapshot, assume_ended_now: bool) -> UndoPlan {
+pub fn plan_undo(snapshot: &Snapshot, claim: Option<&Claim>, assume_ended_now: bool) -> UndoPlan {
     let mut plan = UndoPlan::default();
-    if snapshot.status.as_deref() == Some("finished") {
+    if snapshot.status.as_deref() == Some("finished") || claim.is_some_and(|c| c.completed) {
         plan.refusal = Some(
             "el volcado terminó bien: no se deshace (la tarjeta puede estar ya formateada)"
                 .to_string(),
@@ -275,6 +370,17 @@ pub fn plan_undo(snapshot: &Snapshot, assume_ended_now: bool) -> UndoPlan {
         }
     };
     let cutoff = ended + LATE_WRITE_TOLERANCE_SECS;
+    // A claimed folder sits at least two levels below its scope
+    // (`Camera_Media/<roll>`): anything wider would cover other rolls.
+    let mut claim = claim.cloned();
+    if let Some(claim) = &mut claim {
+        claim.dirs.retain(|dir| {
+            snapshot.scopes.iter().any(|scope| {
+                dir.strip_prefix(&scope.dir)
+                    .is_ok_and(|rel| rel.components().count() >= 2)
+            })
+        });
+    }
     for scope in &snapshot.scopes {
         if !scope_is_sane(scope) {
             plan.skipped_scopes.push((
@@ -300,6 +406,14 @@ pub fn plan_undo(snapshot: &Snapshot, assume_ended_now: bool) -> UndoPlan {
                 continue; // guard (a)
             }
             let path = scope.dir.join(rel);
+            let Some(claim) = &claim else {
+                plan.refusal = Some(
+                    "no consta qué roll copió este volcado (se paró antes de empezar o es de \
+                     una versión anterior): lo que hay en la jornada puede ser de otra tarjeta"
+                        .to_string(),
+                );
+                break;
+            };
             if entry.dir {
                 plan.delete_dirs.push(path);
                 continue;
@@ -315,6 +429,23 @@ pub fn plan_undo(snapshot: &Snapshot, assume_ended_now: bool) -> UndoPlan {
                     ));
                 }
             }
+            if !claim.owns(&path) {
+                let is_manifest = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with(crate::offload::MANIFEST_PREFIX));
+                if is_manifest && manifest_mentions(&path, claim, &scope.root) {
+                    plan.refusal = Some(format!(
+                        "otro volcado usó después el roll {}: sus ficheros pueden ser la única \
+                         copia ({})",
+                        claim.roll,
+                        path.display()
+                    ));
+                }
+                plan.kept
+                    .push((path, "no es del roll de este volcado".to_string()));
+                continue; // guard (e)
+            }
             if entry.mtime > cutoff {
                 plan.kept.push((
                     path,
@@ -323,6 +454,9 @@ pub fn plan_undo(snapshot: &Snapshot, assume_ended_now: bool) -> UndoPlan {
                 continue; // guard (b)
             }
             plan.delete_files.push((path, entry.size));
+        }
+        if claim.is_none() {
+            continue;
         }
         if !scope.existed {
             plan.delete_dirs.push(scope.dir.clone());
@@ -426,6 +560,23 @@ mod tests {
         )
     }
 
+    /// The claim of a job that copied `B_CAM_A001`.
+    fn claim(root: &Path) -> Claim {
+        let day = |top: &str| root.join(top).join(DAY);
+        Claim {
+            roll: "B_CAM_A001".into(),
+            dirs: vec![
+                day("01_PRODUCTION").join("Camera_Media").join("B_CAM_A001"),
+                day("09_REPORTS").join("B_CAM").join("B_CAM_A001"),
+                day("02_DAILIES")
+                    .join("DAILIES_REVIEW")
+                    .join("B_CAM")
+                    .join("B_CAM_A001"),
+            ],
+            ..Claim::default()
+        }
+    }
+
     fn settle(snapshot: &mut Snapshot, status: &str) {
         snapshot.ended_unix = Some(now());
         snapshot.status = Some(status.to_string());
@@ -481,12 +632,14 @@ mod tests {
                 .join("02_DAILIES")
                 .join(DAY)
                 .join("DAILIES_REVIEW")
+                .join("B_CAM")
+                .join("B_CAM_A001")
                 .join("x_review.mp4"),
             b"proxy",
         );
         settle(&mut snap, "cancelled");
 
-        let plan = plan_undo(&snap, false);
+        let plan = plan_undo(&snap, Some(&claim(root)), false);
         assert!(plan.refusal.is_none(), "{:?}", plan.refusal);
         let report = execute_undo(&plan).unwrap();
         assert!(report.errors.is_empty(), "{:?}", report.errors);
@@ -511,13 +664,22 @@ mod tests {
                 .join("01_PRODUCTION")
                 .join(DAY)
                 .join("Camera_Media")
-                .join("A")
+                .join("B_CAM_A001")
                 .join("c.mp4"),
             b"x",
         );
-        write(&root.join("02_DAILIES").join(DAY).join("p.mp4"), b"x");
+        write(
+            &root
+                .join("02_DAILIES")
+                .join(DAY)
+                .join("DAILIES_REVIEW")
+                .join("B_CAM")
+                .join("B_CAM_A001")
+                .join("p.mp4"),
+            b"x",
+        );
         settle(&mut snap, "cancelled");
-        let report = execute_undo(&plan_undo(&snap, false)).unwrap();
+        let report = execute_undo(&plan_undo(&snap, Some(&claim(root)), false)).unwrap();
         assert!(report.errors.is_empty(), "{:?}", report.errors);
         assert_eq!(tree(root), before);
         assert!(
@@ -542,7 +704,7 @@ mod tests {
         write(&roll.join("later.MP4"), b"from a later intake");
         set_mtime(&roll.join("later.MP4"), snap.ended_unix.unwrap() + 3600);
 
-        let plan = plan_undo(&snap, false);
+        let plan = plan_undo(&snap, Some(&claim(root)), false);
         assert!(
             plan.kept.iter().any(|(p, _)| p.ends_with("later.MP4")),
             "{:?}",
@@ -572,7 +734,7 @@ mod tests {
             std::process::id().to_string().as_bytes(),
         );
         settle(&mut snap, "cancelled");
-        let plan = plan_undo(&snap, false);
+        let plan = plan_undo(&snap, Some(&claim(root)), false);
         assert!(plan.refusal.is_some());
         assert!(execute_undo(&plan).is_err());
         assert!(roll.join("clip.MP4").exists());
@@ -585,16 +747,18 @@ mod tests {
         let mut snap = take_snapshot("job-5", &scopes(root));
         write(&root.join("01_PRODUCTION").join(DAY).join("c.mp4"), b"x");
         assert!(
-            plan_undo(&snap, false).refusal.is_some(),
+            plan_undo(&snap, Some(&claim(root)), false)
+                .refusal
+                .is_some(),
             "no end time: refuse by default"
         );
         assert!(
-            plan_undo(&snap, true).refusal.is_none(),
+            plan_undo(&snap, Some(&claim(root)), true).refusal.is_none(),
             "--assume-ended lets it through"
         );
         settle(&mut snap, "finished");
         assert!(
-            plan_undo(&snap, true).refusal.is_some(),
+            plan_undo(&snap, Some(&claim(root)), true).refusal.is_some(),
             "a finished intake is never undone"
         );
     }
@@ -614,7 +778,7 @@ mod tests {
             entries: BTreeMap::new(),
         });
         settle(&mut snap, "cancelled");
-        let plan = plan_undo(&snap, false);
+        let plan = plan_undo(&snap, Some(&claim(&root)), false);
         assert!(!plan.skipped_scopes.is_empty());
         execute_undo(&plan).unwrap();
         assert!(outside.join("keep.txt").exists());
@@ -628,16 +792,33 @@ mod tests {
         let target = tmp.path().join("elsewhere");
         write(&target.join("data.bin"), b"target data");
         let mut snap = take_snapshot("job-7", &scopes(&root));
-        let link_dir = root.join("01_PRODUCTION").join(DAY);
+        let link_dir = claim(&root).dirs[0].clone();
         fs::create_dir_all(&link_dir).unwrap();
         std::os::unix::fs::symlink(&target, link_dir.join("link")).unwrap();
         settle(&mut snap, "cancelled");
-        execute_undo(&plan_undo(&snap, false)).unwrap();
+        execute_undo(&plan_undo(&snap, Some(&claim(&root)), false)).unwrap();
         assert!(
             fs::symlink_metadata(link_dir.join("link")).is_err(),
             "link removed"
         );
         assert!(target.join("data.bin").exists(), "its target untouched");
+    }
+
+    #[test]
+    fn a_claim_wider_than_one_roll_owns_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let media = root.join("01_PRODUCTION").join(DAY).join("Camera_Media");
+        let mut snap = take_snapshot("job-9", &scopes(root));
+        write(&media.join("A_CAM_A001").join("c.mp4"), b"another card");
+        settle(&mut snap, "cancelled");
+        // An empty roll name would turn the roll folder into its parent.
+        let wide = Claim {
+            dirs: vec![media.join("")],
+            ..Claim::default()
+        };
+        execute_undo(&plan_undo(&snap, Some(&wide), false)).unwrap();
+        assert!(media.join("A_CAM_A001").join("c.mp4").exists());
     }
 
     #[test]

@@ -7,7 +7,7 @@ Onset Offload copies camera cards. A mistake here can destroy footage that canno
 - `src/engine/`: reads the source once, hashes it and writes every destination
 - `src/offload.rs`: one card into one or two drives, including resume
 - `src/workflow.rs`: the whole job for a card, and the release checks
-- `src/undo.rs`: removes only what a stopped copy created
+- `src/undo.rs`: removes only what a stopped copy created; the engine declares which roll is its own
 - `src/gui/`: desktop window; its decisions live in `src/gui_model.rs`
 - `src/strings.rs`: all text on screen, in Spanish and English
 

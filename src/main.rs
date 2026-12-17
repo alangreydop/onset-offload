@@ -194,6 +194,9 @@ enum WorkflowCommand {
         /// clearly faster (default: fastest disk becomes primary)
         #[arg(long)]
         keep_root_order: bool,
+        /// where the app's job keeps the list of what this intake writes
+        #[arg(long, hide = true)]
+        job_claim: Option<PathBuf>,
     },
     /// generate video proxies for every camera roll already on disk for the day
     MakeProxies {
@@ -229,12 +232,19 @@ enum WorkflowCommand {
     },
     /// FULL verification: structural check + re-hash every roll on every root.
     /// Heavier than release-check but proves bytes are intact, not just present.
+    /// With --source it also reads the card and checks that every file on it is
+    /// in the copies.
     /// Does NOT sign the gate — human DIT/Post sign-off is always required.
     ReleaseVerify {
         #[command(flatten)]
         paths: CommonPaths,
         #[command(flatten)]
         identity: Identity,
+        /// roll that holds the card; auto looks in every roll of the day
+        #[arg(long, default_value = "auto")]
+        roll: String,
+        #[arg(long, default_value = "camera")]
+        media_kind: String,
     },
     /// transcribe Sound_Media WAVs with whisper.cpp (falls back to the card)
     TranscribeSound {
@@ -486,7 +496,11 @@ fn undo_ingest_main(
         Ok(snap) => snap,
         Err(err) => return fail(err),
     };
-    let plan = onset_offload::undo::plan_undo(&snap, assume_ended);
+    let claim = match onset_offload::undo::load_claim(&onset_offload::undo::claim_path(&path)) {
+        Ok(claim) => claim,
+        Err(err) => return fail(err),
+    };
+    let plan = onset_offload::undo::plan_undo(&snap, claim.as_ref(), assume_ended);
     println!(
         "Deshacer el volcado {}: {} ficheros ({}) y hasta {} carpetas",
         snap.job_id,
@@ -632,6 +646,7 @@ fn workflow_main(command: WorkflowCommand) -> ExitCode {
             expected_fps,
             verify_source,
             keep_root_order,
+            job_claim,
         } => {
             let Some(root) = paths.root else {
                 return fail("--root es obligatorio");
@@ -662,6 +677,7 @@ fn workflow_main(command: WorkflowCommand) -> ExitCode {
                 expected_fps,
                 verify_source,
                 keep_root_order,
+                claim: job_claim,
                 project: project::Project::load(&project::project_path()),
                 roll_mode_value: String::new(),
                 root_order_lines: Vec::new(),
@@ -837,7 +853,12 @@ fn workflow_main(command: WorkflowCommand) -> ExitCode {
                 ExitCode::from(1)
             }
         }
-        WorkflowCommand::ReleaseVerify { paths, identity } => {
+        WorkflowCommand::ReleaseVerify {
+            paths,
+            identity,
+            roll,
+            media_kind,
+        } => {
             let Some(root) = paths.root else {
                 return fail("--root es obligatorio");
             };
@@ -879,111 +900,41 @@ fn workflow_main(command: WorkflowCommand) -> ExitCode {
                 );
             }
             let active = project::Project::load(&project::project_path());
-            // Step 1: structural release-check (fast).
-            let (faltas, avisos) =
-                release_check::release_check_findings(&active.layout, &roots, &shootday);
             println!("Release verify {shootday} (full re-hash)");
             for root in &roots {
                 println!("root: {}", root.display());
             }
             println!("primary_volume_id: {}", primary_volume.stable_id);
             println!("backup_volume_id: {}", backup_volume.stable_id);
-            for finding in &faltas {
-                println!(
-                    "{}",
-                    onset_offload::strings::trf("engine.release.falta", &[("finding", finding)])
-                );
-            }
-            for aviso in &avisos {
-                println!(
-                    "{}",
-                    onset_offload::strings::trf("engine.release.aviso", &[("aviso", aviso)])
-                );
-            }
-            if !faltas.is_empty() {
-                println!(
-                    "FALLO: {} hallazgos estructurales bloquean la verificación",
-                    faltas.len()
-                );
-                println!("{}", release_check::GATE_DISCLAIMER);
-                return ExitCode::from(1);
-            }
-            // Step 2: full re-hash of every roll on every root.
-            let mut verify_errors = Vec::new();
-            for root in &roots {
-                let rolls =
-                    workflow::day_media_rolls(&active.layout, &active.roll, root, &shootday);
-                for (roll, media_kind) in &rolls {
-                    let roll_dir = workflow::production_roll_dir(
-                        &active.layout,
-                        root,
-                        &shootday,
-                        roll,
-                        media_kind,
-                    );
-                    if !roll_dir.exists() {
-                        continue;
-                    }
-                    // Try ascmhl verify (re-hash). If no MHL, try checksum verify.
-                    let mhl_path = ascmhl::mhl_path(&roll_dir, roll);
-                    if mhl_path.exists() {
-                        match ascmhl::verify(&roll_dir, roll, None) {
-                            Ok(result) if result.clean() => {
-                                println!("OK: {} ({})", roll, root.display());
-                            }
-                            Ok(result) => {
-                                let msg = format!(
-                                    "FALLO: {roll} en {} — missing:{} mismatch:{} extra:{}",
-                                    root.display(),
-                                    result.missing,
-                                    result.mismatch,
-                                    result.extra
-                                );
-                                verify_errors.push(msg.clone());
-                                println!("{msg}");
-                            }
-                            Err(e) => {
-                                let msg = format!("FALLO: {roll} en {} — {e}", root.display());
-                                verify_errors.push(msg.clone());
-                                println!("{msg}");
-                            }
-                        }
-                    } else {
-                        // Try internal checksum verify.
-                        match offload::verify(&active.layout, root, &shootday, roll, media_kind) {
-                            Ok(outcome)
-                                if outcome.missing == 0
-                                    && outcome.mismatch == 0
-                                    && outcome.extra == 0 =>
-                            {
-                                println!("OK: {} ({})", roll, root.display());
-                            }
-                            Ok(outcome) => {
-                                let msg = format!(
-                                    "FALLO: {roll} en {} — missing:{} mismatch:{} extra:{}",
-                                    root.display(),
-                                    outcome.missing,
-                                    outcome.mismatch,
-                                    outcome.extra
-                                );
-                                verify_errors.push(msg.clone());
-                                println!("{msg}");
-                            }
-                            Err(e) => {
-                                let msg = format!("FALLO: {roll} en {} — {e}", root.display());
-                                verify_errors.push(msg.clone());
-                                println!("{msg}");
-                            }
-                        }
-                    }
-                }
-            }
+            let source = paths.source.filter(|s| !s.is_empty()).map(PathBuf::from);
+            let card = source.as_deref().map(|source| release_check::Card {
+                source,
+                roll: &roll,
+                media_kind: &media_kind,
+            });
+            let proof = release_check::release_verify(
+                &active.layout,
+                &roots,
+                &shootday,
+                card.as_ref(),
+                &mut |line| println!("{line}"),
+            );
             println!("{}", release_check::GATE_DISCLAIMER);
-            if verify_errors.is_empty() {
-                println!("Verificación completa: todos los rolls re-hash OK en todos los roots.");
+            if proof.clean() {
+                println!(
+                    "Verificación completa: {} rolls releídos, contando cada disco.",
+                    proof.rehash.ok
+                );
+                if card.is_none() {
+                    println!("No se ha comparado ninguna tarjeta (falta --source).");
+                }
                 ExitCode::SUCCESS
             } else {
-                println!("FALLO: {} errores de verificación", verify_errors.len());
+                println!(
+                    "FALLO: {} hallazgos, {} errores de verificación",
+                    proof.faltas.len(),
+                    proof.rehash.errors.len() + usize::from(proof.card_error.is_some())
+                );
                 ExitCode::from(1)
             }
         }

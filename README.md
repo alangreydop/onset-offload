@@ -12,6 +12,9 @@ It is a desktop app and a command line tool, written in Rust. It needs no accoun
 
 [Install](#install) · [Use it](#use-it) · [What it checks](#what-it-checks) · [Project status](#project-status) · [Contribute](CONTRIBUTING.md)
 
+> [!WARNING]
+> **If you built Onset Offload before version 0.1.1 (17 December 2026), update before you use it again.** In those builds, **Undo** could delete a different card that was copied to the same day, right after the one you stopped. The final checks could also pass for files they had not read. Both are fixed in 0.1.1: see the [changelog](CHANGELOG.md). If you have already formatted a card after using Undo, check that its files are still on both drives.
+
 ## Who it is for
 
 - **DITs and data wranglers** who answer for the footage and need proof that every copy is good.
@@ -81,13 +84,15 @@ onset-offload workflow release-verify \
   --date 2026-12-16 --episode-block EP101 --day Day01 --unit MU
 ```
 
+Add `--source /Volumes/CARD_A` to read the card as well, and check that everything on it is in both copies.
+
 Camera names and folder names belong to your project. Run `onset-offload project init`, then edit the file it creates.
 
 The app speaks Spanish and English. Spanish is the default, and some terminal messages are still only in Spanish.
 
 ## Project status
 
-Version 0.1, the first public release. Development started before this repository; the earlier history stays private because it names real productions. See the [changelog](CHANGELOG.md).
+Version 0.1.1. Development started before this repository; the earlier history stays private because it names real productions. See the [changelog](CHANGELOG.md).
 
 - The author uses the app on real shoots. **The copy engine was rewritten for this public release and has not been on a shoot yet.** Until it has, keep a second way of checking your copies.
 - Developed and tested on macOS. There is code for Windows and Linux, but this release has not been tested there.

@@ -75,7 +75,14 @@ impl NativeApp {
         let Ok(snap) = crate::undo::load_snapshot(snapshot) else {
             return;
         };
-        let plan = crate::undo::plan_undo(&snap, false);
+        let claim = match crate::undo::load_claim(&crate::undo::claim_path(snapshot)) {
+            Ok(claim) => claim,
+            Err(reason) => {
+                self.status = trf("status.undo_refused", &[("reason", &reason)]);
+                return;
+            }
+        };
+        let plan = crate::undo::plan_undo(&snap, claim.as_ref(), false);
         if let Some(reason) = &plan.refusal {
             self.status = trf("status.undo_refused", &[("reason", reason)]);
             return;

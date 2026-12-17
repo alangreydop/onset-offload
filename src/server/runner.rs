@@ -276,6 +276,25 @@ pub fn release_verify_args(data: &Value) -> Vec<String> {
     let mut args = vec!["workflow".to_string(), "release-verify".to_string()];
     args.extend(base_args(data));
     args.extend(day_identity_args(data));
+    if std::path::Path::new(&str_value(data, "source")).is_dir() {
+        // The card is compared too, so its roll and kind are needed.
+        for (key, flag, default) in [
+            ("media_kind", "--media-kind", "camera"),
+            ("roll", "--roll", "auto"),
+        ] {
+            let value = str_value(data, key);
+            args.push(flag.into());
+            args.push(if value.is_empty() {
+                default.into()
+            } else {
+                value
+            });
+        }
+    } else if let Some(at) = args.iter().position(|arg| arg == "--source") {
+        // The card is no longer mounted: the discs can still be checked, but
+        // without `--source` the result does not unlock its release.
+        args.drain(at..at + 2);
+    }
     args
 }
 
@@ -858,6 +877,11 @@ pub fn start_command_job(cmd: Vec<String>, metadata: Option<Value>) -> String {
             }
         }
         let path_env = workflow_path_env(&std::env::var("PATH").unwrap_or_default());
+        let mut cmd = cmd;
+        if let Some(path) = &snapshot {
+            cmd.push("--job-claim".into());
+            cmd.push(crate::undo::claim_path(path).to_string_lossy().into_owned());
+        }
         let spawn_argv = keep_awake_argv(cmd.clone());
         let mut command = Command::new(&spawn_argv[0]);
         command

@@ -100,6 +100,7 @@ fn canonicalize_deepest(path: &Path) -> PathBuf {
 /// nombre del lock de ingesta por roll-dir. Dotfile a
 /// propósito — los walkers de copia/MHL/completeness saltan ocultos, así
 /// que el lock jamás cuenta como archivo "extra" en ningún gate.
+pub const MANIFEST_PREFIX: &str = "ingest_manifest_";
 pub const INGEST_LOCK_FILENAME: &str = ".oo-ingest.lock";
 
 /// Locks vivos de una ingesta en curso; RAII — se borran al soltar, tanto
@@ -1286,7 +1287,19 @@ fn write_ingest_outputs(req: &IngestRequest, result: &RootResult, ts: &str) -> R
     }
     let dit = dit_report_dir(&req.project.layout, &result.root, &req.shootday);
     std::fs::create_dir_all(&dit)?;
-    let manifest_path = dit.join(format!("ingest_manifest_{}_{}.csv", req.camera, ts));
+    // The roll is part of the name, and an existing manifest is never replaced:
+    // two cards of one camera can finish within the same second.
+    let stem = format!(
+        "{MANIFEST_PREFIX}{}_{}_{ts}",
+        safe_token(&req.camera),
+        safe_token(req.roll.as_deref().unwrap_or_default())
+    );
+    let mut manifest_path = dit.join(format!("{stem}.csv"));
+    let mut copy = 2;
+    while manifest_path.exists() {
+        manifest_path = dit.join(format!("{stem}_{copy}.csv"));
+        copy += 1;
+    }
     let mut writer =
         csv::Writer::from_path(&manifest_path).map_err(|e| OffloadError(e.to_string()))?;
     writer
@@ -1817,9 +1830,7 @@ pub fn verify(
         false,
         &["ascmhl"],
         crate::common::LinkPolicy::RejectAll,
-    )
-    .unwrap_or_else(|_| Vec::new())
-    {
+    )? {
         if !expected.contains_key(&rel) {
             println!("EXTRA    {rel}");
             outcome.extra += 1;

@@ -243,9 +243,10 @@ fn check_roll_mhl(roll_dir: &Path, roll: &str) -> Vec<String> {
     let media_count = if chain_manifest {
         sealed_file_count(roll_dir)
     } else {
-        collect_files_strict(roll_dir, true, &["ascmhl"], LinkPolicy::RejectAll)
-            .map(|v| v.len())
-            .unwrap_or(0)
+        match crate::ascmhl::roll_files(roll_dir) {
+            Ok(files) => files.len(),
+            Err(err) => return vec![format!("no se pudo inventariar el roll {roll}: {err}")],
+        }
     };
     if hashes.len() != media_count {
         findings.push(trf(
@@ -284,6 +285,325 @@ fn check_roll_mhl(roll_dir: &Path, roll: &str) -> Vec<String> {
     findings
 }
 
+type DayRolls = BTreeMap<String, BTreeSet<String>>;
+
+/// Every roll folder of the day group, whatever its name: roll -> dated
+/// folders it appears in, across all roots. The one list used both to check
+/// the day and to re-hash it. A folder that cannot be listed is an error.
+fn day_rolls(
+    layout: &LayoutSpec,
+    roots: &[PathBuf],
+    shootday: &str,
+    media_kind: &str,
+) -> std::result::Result<DayRolls, String> {
+    let mut rolls = DayRolls::new();
+    for root in roots {
+        for slug in day_group_slugs(root, shootday, &layout.production_dir) {
+            let base = layout
+                .production(root, &slug)
+                .join(layout.media_subdir(media_kind));
+            let unreadable = |err| format!("no se pudo listar {}: {err}", base.display());
+            let entries = match std::fs::read_dir(&base) {
+                Ok(entries) => entries,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(err) => return Err(unreadable(err)),
+            };
+            for entry in entries {
+                let entry = entry.map_err(unreadable)?;
+                if entry.path().is_dir() {
+                    rolls
+                        .entry(entry.file_name().to_string_lossy().to_string())
+                        .or_default()
+                        .insert(slug.clone());
+                }
+            }
+        }
+    }
+    Ok(rolls)
+}
+
+/// Result of reading every file of the day again.
+#[derive(Debug, Default)]
+pub struct Rehash {
+    /// Rolls that match their record, counted once per root.
+    pub ok: usize,
+    pub errors: Vec<String>,
+}
+
+/// Read every roll of the day group again on every root and compare it with
+/// its MHL, or with its checksum files when it has none. Finding nothing to
+/// read is a failure. `say` gets one line per roll as it goes.
+pub fn rehash_day(
+    layout: &LayoutSpec,
+    roots: &[PathBuf],
+    shootday: &str,
+    say: &mut dyn FnMut(&str),
+) -> Rehash {
+    let mut out = Rehash::default();
+    for media_kind in ["camera", "sound"] {
+        let rolls = match day_rolls(layout, roots, shootday, media_kind) {
+            Ok(rolls) => rolls,
+            Err(err) => {
+                say(&format!("FALLO: {err}"));
+                out.errors.push(err);
+                continue;
+            }
+        };
+        for (roll, slugs) in &rolls {
+            for slug in slugs {
+                for root in roots {
+                    match rehash_roll(layout, root, slug, roll, media_kind) {
+                        Ok(()) => {
+                            say(&format!("OK: {roll} ({})", root.display()));
+                            out.ok += 1;
+                        }
+                        Err(err) => {
+                            let msg = format!("{roll} en {} — {err}", root.display());
+                            say(&format!("FALLO: {msg}"));
+                            out.errors.push(msg);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if out.ok == 0 && out.errors.is_empty() {
+        out.errors
+            .push(trf("release.no_rolls", &[("shootday", shootday)]));
+    }
+    out
+}
+
+fn rehash_roll(
+    layout: &LayoutSpec,
+    root: &Path,
+    slug: &str,
+    roll: &str,
+    media_kind: &str,
+) -> std::result::Result<(), String> {
+    let roll_dir = production_roll_dir(layout, root, slug, roll, media_kind);
+    if !roll_dir.is_dir() {
+        return Err("el roll no está en este disco".to_string());
+    }
+    let (clean, detail) = if mhl_path(&roll_dir, roll).exists() {
+        let found = crate::ascmhl::verify(&roll_dir, roll, None).map_err(|e| e.to_string())?;
+        (
+            found.clean(),
+            format!(
+                "missing:{} mismatch:{} extra:{}",
+                found.missing, found.mismatch, found.extra
+            ),
+        )
+    } else {
+        let found = crate::offload::verify(layout, root, slug, roll, media_kind)
+            .map_err(|e| e.to_string())?;
+        (
+            found.missing == 0 && found.mismatch == 0 && found.extra == 0,
+            format!(
+                "missing:{} mismatch:{} extra:{}",
+                found.missing, found.mismatch, found.extra
+            ),
+        )
+    };
+    if clean {
+        Ok(())
+    } else {
+        Err(detail)
+    }
+}
+
+/// The card to compare with the copies in a full verification.
+pub struct Card<'a> {
+    pub source: &'a Path,
+    /// `auto` accepts any roll of the day that holds the whole card.
+    pub roll: &'a str,
+    pub media_kind: &'a str,
+}
+
+/// Same spelling for names that a disk may store with accents split (HFS+).
+fn portable(rel: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    rel.nfc().collect()
+}
+
+/// MD5 recorded for each file of a roll: the same record `rehash_roll` checks.
+fn recorded_md5(
+    layout: &LayoutSpec,
+    root: &Path,
+    slug: &str,
+    roll: &str,
+    media_kind: &str,
+) -> std::result::Result<BTreeMap<String, String>, String> {
+    let roll_dir = production_roll_dir(layout, root, slug, roll, media_kind);
+    let mhl = mhl_path(&roll_dir, roll);
+    if mhl.exists() {
+        return Ok(crate::ascmhl::read_mhl(&mhl)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|entry| (portable(&entry.relative_path), entry.md5))
+            .collect());
+    }
+    let path = crate::offload::checksum_path(layout, root, slug, roll, "md5");
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(text
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .filter_map(|line| line.split_once("  "))
+        .map(|(md5, rel)| (portable(rel), md5.to_lowercase()))
+        .collect())
+}
+
+/// Read the whole card and find the roll that holds every one of its files,
+/// with the same content, on every root. Returns the roll name.
+pub fn find_card_copy(
+    layout: &LayoutSpec,
+    roots: &[PathBuf],
+    shootday: &str,
+    card: &Card,
+) -> std::result::Result<String, String> {
+    let files = collect_files_strict(card.source, false, &[], LinkPolicy::RejectAll)
+        .map_err(|e| format!("no se pudo leer la tarjeta: {e}"))?;
+    if files.is_empty() {
+        return Err("la tarjeta no tiene ficheros: no hay nada que comprobar".to_string());
+    }
+    let mut candidates: Vec<(String, Vec<BTreeMap<String, String>>)> = Vec::new();
+    for (roll, slugs) in day_rolls(layout, roots, shootday, card.media_kind)? {
+        if !card.roll.eq_ignore_ascii_case("auto")
+            && roll != card.roll
+            && roll != crate::common::safe_token(card.roll)
+        {
+            continue;
+        }
+        for slug in &slugs {
+            let records: std::result::Result<Vec<_>, _> = roots
+                .iter()
+                .map(|root| recorded_md5(layout, root, slug, &roll, card.media_kind))
+                .collect();
+            // A roll with no readable record on some root cannot prove anything.
+            if let Ok(records) = records {
+                candidates.push((roll.clone(), records));
+            }
+        }
+    }
+    for (path, rel) in &files {
+        let rel_key = portable(rel);
+        candidates.retain(|(_, records)| records.iter().all(|r| r.contains_key(&rel_key)));
+        if !candidates.is_empty() {
+            let md5 = crate::common::md5_file(path)
+                .map_err(|e| format!("no se pudo leer {} de la tarjeta: {e}", path.display()))?;
+            candidates.retain(|(_, records)| records.iter().all(|r| r[&rel_key] == md5));
+        }
+        if candidates.is_empty() {
+            return Err(format!(
+                "ningún roll de la jornada contiene la tarjeta entera en todos los discos (falta o es distinto: {rel})"
+            ));
+        }
+    }
+    Ok(candidates.remove(0).0)
+}
+
+/// Outcome of a full verification; `clean` is the only pass.
+#[derive(Debug, Default)]
+pub struct DayProof {
+    pub faltas: Vec<String>,
+    pub avisos: Vec<String>,
+    pub rehash: Rehash,
+    /// The roll that holds the card, when a card was given and matched.
+    pub card_roll: Option<String>,
+    pub card_error: Option<String>,
+}
+
+impl DayProof {
+    pub fn clean(&self) -> bool {
+        self.faltas.is_empty()
+            && self.rehash.ok > 0
+            && self.rehash.errors.is_empty()
+            && self.card_error.is_none()
+    }
+}
+
+/// Full verification: the checks of `release_check_findings`, then every file
+/// of the day read again and, if a card is given, the card read and matched.
+pub fn release_verify(
+    layout: &LayoutSpec,
+    roots: &[PathBuf],
+    shootday: &str,
+    card: Option<&Card>,
+    say: &mut dyn FnMut(&str),
+) -> DayProof {
+    let (faltas, avisos) = release_check_findings(layout, roots, shootday);
+    let mut proof = DayProof {
+        faltas,
+        avisos,
+        ..DayProof::default()
+    };
+    for finding in &proof.faltas {
+        say(&trf("engine.release.falta", &[("finding", finding)]));
+    }
+    for aviso in &proof.avisos {
+        say(&trf("engine.release.aviso", &[("aviso", aviso)]));
+    }
+    if !proof.faltas.is_empty() {
+        return proof;
+    }
+    proof.rehash = rehash_day(layout, roots, shootday, say);
+    if let (true, Some(card)) = (proof.rehash.errors.is_empty(), card) {
+        match find_card_copy(layout, roots, shootday, card) {
+            Ok(roll) => {
+                say(&format!(
+                    "OK: la tarjeta está entera en {roll}, en todos los discos"
+                ));
+                proof.card_roll = Some(roll);
+            }
+            Err(err) => {
+                say(&format!("FALLO: {err}"));
+                proof.card_error = Some(err);
+            }
+        }
+    }
+    proof
+}
+
+/// The Status column of the Card Release Gate table in a workflow log.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct GateRows {
+    total: usize,
+    failed: Vec<String>,
+    /// Neither PASS, FAIL nor N/A on its own.
+    unfilled: usize,
+}
+
+fn gate_rows(log_text: &str) -> GateRows {
+    let mut rows = GateRows::default();
+    let table = log_text
+        .lines()
+        .map(str::trim)
+        .skip_while(|line| !line.starts_with("## Card Release Gate"))
+        .skip(1)
+        .take_while(|line| !line.starts_with('#'))
+        .filter(|line| line.starts_with('|'));
+    for line in table {
+        let mut cells = line.trim_matches('|').split('|').map(str::trim);
+        let item = cells.next().unwrap_or_default();
+        let status = cells.next().unwrap_or_default();
+        let is_rule = !item.is_empty() && item.chars().all(|c| "-: ".contains(c));
+        if item == "Gate Item" || is_rule {
+            continue;
+        }
+        rows.total += 1;
+        match status
+            .trim_matches(|c| "*`_ ".contains(c))
+            .to_uppercase()
+            .as_str()
+        {
+            "PASS" | "N/A" => {}
+            "FAIL" => rows.failed.push(item.to_string()),
+            _ => rows.unfilled += 1,
+        }
+    }
+    rows
+}
+
 /// (faltas, avisos). faltas are blocking findings; avisos are warnings.
 pub fn release_check_findings(
     layout: &LayoutSpec,
@@ -295,24 +615,13 @@ pub fn release_check_findings(
     let mut total_rolls = 0usize;
 
     for media_kind in ["camera", "sound"] {
-        let folder = layout.media_subdir(media_kind);
-        // roll -> dated slugs it appears in (union across roots).
-        let mut roll_slugs: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        for root in roots {
-            for slug in day_group_slugs(root, shootday, &layout.production_dir) {
-                let base = layout.production(root, &slug).join(folder);
-                if let Ok(entries) = std::fs::read_dir(&base) {
-                    for entry in entries.flatten() {
-                        if entry.path().is_dir() {
-                            roll_slugs
-                                .entry(entry.file_name().to_string_lossy().to_string())
-                                .or_default()
-                                .insert(slug.clone());
-                        }
-                    }
-                }
+        let roll_slugs = match day_rolls(layout, roots, shootday, media_kind) {
+            Ok(rolls) => rolls,
+            Err(err) => {
+                faltas.push(err);
+                continue;
             }
-        }
+        };
         total_rolls += roll_slugs.len();
 
         for (roll, slugs) in &roll_slugs {
@@ -350,18 +659,28 @@ pub fn release_check_findings(
                         ));
                     } else {
                         let log_text = std::fs::read_to_string(&log_path).unwrap_or_default();
-                        if !log_text.contains("## Card Release Gate") {
+                        let rows = gate_rows(&log_text);
+                        if rows.total == 0 {
                             faltas.push(trf(
                                 "release.log_no_gate",
                                 &[("roll", roll), ("root", &root.display().to_string())],
                             ));
                         } else {
-                            let unfilled = log_text.matches("PASS / FAIL / N/A").count();
-                            if unfilled > 0 {
+                            for item in &rows.failed {
+                                faltas.push(trf(
+                                    "release.gate_failed",
+                                    &[
+                                        ("item", item),
+                                        ("roll", roll),
+                                        ("root", &root.display().to_string()),
+                                    ],
+                                ));
+                            }
+                            if rows.unfilled > 0 {
                                 avisos.push(trf(
                                     "release.gate_unfilled",
                                     &[
-                                        ("n", &unfilled.to_string()),
+                                        ("n", &rows.unfilled.to_string()),
                                         ("roll", roll),
                                         ("root", &root.display().to_string()),
                                     ],

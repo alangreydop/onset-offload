@@ -1,6 +1,19 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.1 (2026-12-17)
+
+Safety fixes. **Update if you built 0.1.0.**
+
+- **Undo could delete another card.** It removed every new file of the day, including a card copied right after the stopped one. It now removes only the files of the roll that job declared. It refuses if that is not recorded, or if another copy used the same roll later. Jobs stopped in 0.1.0 can no longer be undone.
+- **`release-verify` could pass without reading every roll.** It skipped rolls with unusual names and rolls in the folder of the day before midnight. It now reads every roll that `release-check` lists, and fails if it finds none.
+- **The window could offer to release a card that was never copied**, when the verified copy was switched off. A full verification now reads the card too and compares it with every copy. A checklist item marked `FAIL` blocks the release.
+- **Hidden camera files were missing from the MHL.** They are now listed and checked.
+- **A folder that could not be read safely counted as empty.** It is now an error.
+- Ingest manifests now carry the roll in their name: `ingest_manifest_<camera>_<roll>_<time>.csv`.
+
+Rolls that contain hidden files and were sealed with 0.1.0 will now fail the check, because their MHL does not list those files. Check the roll with `offload verify` first, then make its MHL again with `onset-offload ascmhl create --force --roll-dir <folder> --roll <name>`.
+
+## 0.1.0
 
 First public version.
 
