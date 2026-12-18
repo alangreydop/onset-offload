@@ -17,6 +17,7 @@ use crate::engine::copy::{
     copy_fan_out_multi_resumable, DestinationWriter, LocalWriter, ResumeFrom,
 };
 use crate::engine::hash::{ExtraAlgos, HashCheckpoint};
+use crate::engine::{map_batch, MAX_FILES};
 use crate::project::{LayoutSpec, Project};
 
 pub const VALID_CAMERAS: [&str; 4] = ["A_CAM", "B_CAM", "C_CAM", "DRONE"];
@@ -927,6 +928,33 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+/// Keep the final name untouched until the on-disk bytes match every digest.
+fn verify_and_publish(
+    dest: &Path,
+    source: &MultiDigest,
+    overwrite: bool,
+) -> std::result::Result<(), String> {
+    let part = part_file_path(dest);
+    let actual = multi_hash_file(&part).map_err(|e| e.to_string())?;
+    if &actual != source {
+        return Err(format!(
+            "VERIFY MISMATCH src xxh64={} dst xxh64={}",
+            source.xxh64_hex(),
+            actual.xxh64_hex()
+        ));
+    }
+    let publish = if overwrite {
+        std::fs::rename(&part, dest)
+    } else {
+        rename_no_replace(&part, dest)
+    };
+    publish.map_err(|err| {
+        format!("PUBLISH: verificado pero no se pudo publicar sin reemplazar: {err}")
+    })?;
+    let _ = std::fs::remove_file(resume_meta_path(dest));
+    Ok(())
+}
+
 /// Read `source_path` ONCE and fan it out to every root, mirroring the
 /// the original single-read copy. The irreplaceable card is read a
 /// single time — the XXH64+MD5+SHA1 multi-hash streams during that read inside
@@ -1238,92 +1266,57 @@ fn fanout_copy_one(
             // comparing the full multi-digest to the source's. Skipped when the
             // resume re-verify above already failed the file.
             if resume_source_mismatch.is_none() {
-                for (report, &root_i) in outcome.destinations.iter().zip(writer_roots.iter()) {
-                    let Plan::Write(dest) = &plans[root_i] else {
-                        continue;
-                    };
-                    let row = &mut rows[root_i];
-                    match &report.result {
-                        Err(msg) => {
-                            row.set("status", "failed");
-                            let evidence = if was_resumed {
-                                quarantine_note(dest)
-                            } else {
-                                String::new()
-                            };
-                            row.set("notes", format!("{msg}{evidence}"));
-                        }
-                        Ok(()) => {
-                            // Still under the partial's name: only a copy that
-                            // matches the card takes the final one.
-                            let verify_path = part_file_path(dest);
-                            #[cfg(test)]
+                // Hash each completed partial on its own disk. Keep publication next
+                // to its verification, and bind the result to the original root.
+                std::thread::scope(|scope| {
+                    for (root_i, (row, checksum)) in rows.iter_mut().zip(&mut checksums).enumerate()
+                    {
+                        let Plan::Write(dest) = &plans[root_i] else {
+                            continue;
+                        };
+                        let Some(index) = writer_roots.iter().position(|&i| i == root_i) else {
+                            continue;
+                        };
+                        let report = &outcome.destinations[index];
+                        #[cfg(test)]
+                        if report.result.is_ok() {
                             BEFORE_VERIFY.with_borrow(|hook| {
                                 if let Some(hook) = hook {
-                                    hook(&verify_path);
+                                    hook(&part_file_path(dest));
                                 }
                             });
-                            match multi_hash_file(&verify_path) {
-                                Ok(dst_digest) if dst_digest == source_digest => {
-                                    // `--overwrite` replaces the old file only
-                                    // now, when the new one is known to be good.
-                                    let published = if req.overwrite && !was_resumed {
-                                        std::fs::rename(&verify_path, dest)
-                                    } else {
-                                        rename_no_replace(&verify_path, dest)
-                                    };
-                                    if let Err(err) = published {
-                                        let evidence = if was_resumed {
-                                            quarantine_note(dest)
-                                        } else {
-                                            String::new()
-                                        };
-                                        row.set("status", "failed");
-                                        row.set(
-                                            "notes",
-                                            format!(
-                                                "PUBLISH: verificado pero no se pudo publicar sin reemplazar: {err}{evidence}"
-                                            ),
-                                        );
-                                        continue;
-                                    }
+                        }
+                        let source_digest = &source_digest;
+                        let mut verify = move || {
+                            let result = report.result.clone().and_then(|()| {
+                                verify_and_publish(
+                                    dest,
+                                    source_digest,
+                                    req.overwrite && !was_resumed,
+                                )
+                            });
+                            match result {
+                                Ok(()) => {
                                     row.set("status", "ok");
                                     row.set("copy_finished_at", now_iso_seconds());
-                                    checksums[root_i] =
-                                        Some((source_digest.clone(), rel.to_string()));
-                                    // Finalized: the `.onsetpart` is already gone (renamed);
-                                    // its resume sidecar is now obsolete too.
-                                    let _ = std::fs::remove_file(resume_meta_path(dest));
+                                    *checksum = Some((source_digest.clone(), rel.to_string()));
                                 }
-                                Ok(dst_digest) => {
+                                Err(mut msg) => {
+                                    if was_resumed {
+                                        msg.push_str(&quarantine_note(dest));
+                                    }
                                     row.set("status", "failed");
-                                    let note = format!(
-                                        "VERIFY MISMATCH src xxh64={} dst xxh64={}",
-                                        source_digest.xxh64_hex(),
-                                        dst_digest.xxh64_hex()
-                                    );
-                                    row.set(
-                                        "notes",
-                                        if was_resumed {
-                                            format!("{note}{}", quarantine_note(dest))
-                                        } else {
-                                            note
-                                        },
-                                    );
-                                }
-                                Err(e) => {
-                                    row.set("status", "failed");
-                                    let evidence = if was_resumed {
-                                        quarantine_note(dest)
-                                    } else {
-                                        String::new()
-                                    };
-                                    row.set("notes", format!("{e}{evidence}"));
+                                    row.set("notes", msg);
                                 }
                             }
+                        };
+                        if index == 0 && writer_roots.len() > 1 && size >= 1024 * 1024 {
+                            scope.spawn(verify);
+                        } else {
+                            verify();
                         }
                     }
-                }
+                });
                 // Compare roots: re-read the existing DEST (never the source) and accept
                 // it only if size + full multi-digest match the source.
                 for (i, plan) in plans.iter().enumerate() {
@@ -1461,7 +1454,43 @@ fn write_ingest_outputs(req: &IngestRequest, result: &RootResult, ts: &str) -> R
     Ok(manifest_path)
 }
 
+/// Bound memory and disk contention.
+/// Only process distinct, simple sibling names together so a partial, its
+/// sidecar or a case-insensitive alias can never race another batch member.
+fn copy_batch_len(files: &[(PathBuf, String)]) -> usize {
+    let mut names: Vec<&str> = Vec::with_capacity(MAX_FILES);
+    for (path, _) in files.iter().take(MAX_FILES) {
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            break;
+        };
+        if path.parent() != files[0].0.parent()
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            || name.ends_with('.')
+            || name.to_ascii_lowercase().contains(".onsetpart")
+            || names.iter().any(|other| other.eq_ignore_ascii_case(name))
+        {
+            break;
+        }
+        names.push(name);
+    }
+    names.len().max(1)
+}
+
 pub fn ingest(req: &IngestRequest) -> Result<IngestSummary> {
+    ingest_with_md5(req, None)
+}
+
+/// Only the current successful ingest can supply the ASC MHL baseline.
+/// Never trust a checksum file left by a previous run.
+pub(crate) fn ingest_with_md5(
+    req: &IngestRequest,
+    mut verified: Option<&mut BTreeMap<String, String>>,
+) -> Result<IngestSummary> {
+    if let Some(map) = verified.as_mut() {
+        map.clear();
+    }
     if !VALID_MEDIA_KINDS.contains(&req.media_kind.as_str()) {
         return Err(OffloadError(format!(
             "media-kind invalido '{}'. Validos: {}",
@@ -1583,46 +1612,70 @@ pub fn ingest(req: &IngestRequest) -> Result<IngestSummary> {
     let mut expected: Vec<(String, u64)> = Vec::with_capacity(src_files.len());
     let mut source_digests: Vec<(String, PathBuf, MultiDigest)> = Vec::new();
     let mut bytes_done_before_file: u64 = 0;
-    for (i, (abs, rel)) in src_files.iter().enumerate() {
-        let size = file_sizes[i];
-        expected.push((rel.clone(), size));
-        let file_index = i + 1;
-        let bytes_before = bytes_done_before_file;
-        let on_progress = |bytes_in_file: u64| {
-            progress.maybe_emit_subfile(rel, file_index, bytes_before + bytes_in_file);
-        };
-        let mut file_digest: Option<MultiDigest> = None;
-        for (ri, (row, checksum, copied_size)) in
-            fanout_copy_one(req, &roots, abs, rel, size, Some(&on_progress))
-                .into_iter()
-                .enumerate()
-        {
-            match row.get("status") {
-                "ok" => {
-                    results[ri].copied += 1;
-                    results[ri].total_bytes += copied_size;
+    let mut next = 0;
+    while next < src_files.len() {
+        let count = copy_batch_len(&src_files[next..]);
+        let batch = &src_files[next..next + count];
+        // Position callbacks are absolute (including resumed prefixes).
+        // Serialize summation and emission so a slower worker cannot rewind the UI.
+        let state = Mutex::new(([0_u64; MAX_FILES], 0_usize));
+        let outcomes = map_batch(batch, |j, (path, name)| {
+            let size = file_sizes[next + j];
+            let update = |bytes: u64, finished: bool| {
+                let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
+                state.0[j] = bytes.min(size);
+                let total = bytes_done_before_file + state.0.iter().sum::<u64>();
+                let ordinal = next + state.1 + 1;
+                if finished {
+                    state.1 += 1;
+                    progress.emit("copy", name, ordinal, total);
+                } else {
+                    progress.maybe_emit_subfile(name, ordinal, total);
                 }
-                "skipped" => results[ri].skipped += 1,
-                _ => {
-                    results[ri].failed += 1;
-                    first_failure.get_or_insert_with(|| format!("{rel}: {}", row.get("notes")));
+            };
+            let outcome = fanout_copy_one(
+                req,
+                &roots,
+                path,
+                name,
+                size,
+                Some(&|bytes| update(bytes, false)),
+            );
+            update(size, true);
+            outcome
+        });
+        for ((abs, rel), outcome) in batch.iter().zip(outcomes) {
+            let size = file_sizes[next];
+            next += 1;
+            expected.push((rel.clone(), size));
+            let mut file_digest: Option<MultiDigest> = None;
+            for (ri, (row, checksum, copied_size)) in outcome.into_iter().enumerate() {
+                match row.get("status") {
+                    "ok" => {
+                        results[ri].copied += 1;
+                        results[ri].total_bytes += copied_size;
+                    }
+                    "skipped" => results[ri].skipped += 1,
+                    _ => {
+                        results[ri].failed += 1;
+                        first_failure.get_or_insert_with(|| format!("{rel}: {}", row.get("notes")));
+                    }
+                }
+                if let Some((digest, rel_path)) = checksum {
+                    if file_digest.is_none() {
+                        file_digest = Some(digest.clone());
+                    }
+                    results[ri].checksums.push((digest, rel_path));
+                }
+                results[ri].rows.push(row);
+            }
+            if req.verify_source {
+                if let Some(digest) = file_digest {
+                    source_digests.push((rel.clone(), abs.clone(), digest));
                 }
             }
-            if let Some((digest, rel_path)) = checksum {
-                if file_digest.is_none() {
-                    file_digest = Some(digest.clone());
-                }
-                results[ri].checksums.push((digest, rel_path));
-            }
-            results[ri].rows.push(row);
+            bytes_done_before_file += size;
         }
-        if req.verify_source {
-            if let Some(digest) = file_digest {
-                source_digests.push((rel.clone(), abs.clone(), digest));
-            }
-        }
-        bytes_done_before_file += size;
-        progress.emit("copy", rel, file_index, bytes_done_before_file);
     }
 
     let mut summary = IngestSummary {
@@ -1697,6 +1750,19 @@ pub fn ingest(req: &IngestRequest) -> Result<IngestSummary> {
                         ("detail", &detail.join(", ")),
                     ],
                 )));
+            }
+        }
+    }
+    if summary.failed == 0 {
+        if let Some(map) = verified {
+            for (digest, rel) in results.remove(0).checksums {
+                if let Some(md5) = digest.md5 {
+                    if !rel.split('/').any(|component| component == "ascmhl")
+                        && map.insert(portable_name(&rel), md5).is_some()
+                    {
+                        return Err(OffloadError(format!("ambiguous ASC MHL path: {rel}")));
+                    }
+                }
             }
         }
     }
@@ -2223,6 +2289,40 @@ mod tests {
         let result = ingest(req);
         BEFORE_VERIFY.set(None);
         result
+    }
+
+    #[test]
+    fn dual_verification_keeps_failed_backup_out_of_the_roll() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut req = one_file_request(dir.path(), false);
+        let backup = dir.path().join("backup");
+        req.root2 = Some(backup.clone());
+        std::fs::write(req.source.join("T01.WAV"), vec![7u8; 4 * 1024 * 1024 + 17]).unwrap();
+        let summary = ingest_changing(&req, move |part| {
+            if part.starts_with(&backup) {
+                std::fs::write(part, b"bad take").unwrap();
+            }
+        })
+        .unwrap();
+        assert_eq!((summary.copied, summary.failed), (1, 1));
+        assert!(one_file_roll(&req).join("T01.WAV").exists());
+        req.root = req.root2.take().unwrap();
+        assert!(!one_file_roll(&req).join("T01.WAV").exists());
+    }
+
+    #[test]
+    fn independent_clips_can_share_a_batch_but_aliases_cannot() {
+        let batch = |names: &[&str]| {
+            let paths: Vec<_> = names
+                .iter()
+                .map(|n| (PathBuf::from(n), n.to_string()))
+                .collect();
+            copy_batch_len(&paths)
+        };
+        assert_eq!(batch(&["A.mov", "B.mov", "C.mov", "D.mov"]), 3);
+        assert_eq!(batch(&["A.mov", "a.MOV"]), 1);
+        assert_eq!(batch(&["A.mov", "A.mov.onsetpart"]), 1);
+        assert_eq!(batch(&["A.mov", "B.mov"]), 2);
     }
 
     #[test]

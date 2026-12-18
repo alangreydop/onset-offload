@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.7
+
+- Copy up to three independent clips concurrently and verify large destination files in parallel. Keep ordered manifests and full XXH64, MD5 and SHA-1 checks.
+- Build the intake ASC MHL from the current verified source hashes and independently re-read each destination. Standalone MHL creation still hashes the files on disk.
+
 ## 0.1.6
 
 - Follow the original media to both destinations in a compact, connected layout. Narrow windows and high zoom retain the stacked view when space is limited.

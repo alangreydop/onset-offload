@@ -95,7 +95,7 @@ The app speaks Spanish and English. Spanish is the default, and some terminal me
 
 ## Project status
 
-Version 0.1.6. Development started before this repository; the earlier history stays private because it names real productions. See the [changelog](CHANGELOG.md).
+Version 0.1.7. Development started before this repository; the earlier history stays private because it names real productions. See the [changelog](CHANGELOG.md).
 
 - The author uses the app on real shoots. **The copy engine was rewritten for this public release and has not been on a shoot yet.** Until it has, keep a second way of checking your copies.
 - Developed and tested on macOS. There is code for Windows and Linux, but this release has not been tested there.

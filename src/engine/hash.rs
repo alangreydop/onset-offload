@@ -73,6 +73,20 @@ impl MultiHasher {
     }
 
     pub fn update(&mut self, data: &[u8]) {
+        // A single digest is sequential, but the three streams are independent.
+        // Borrow the same block until both sides finish, including at checkpoints.
+        if data.len() >= 1024 * 1024 {
+            if let (Some(md5), Some(sha1)) = (&mut self.md5, &mut self.sha1) {
+                std::thread::scope(|scope| {
+                    scope.spawn(|| {
+                        sha1.update(data);
+                        self.xxh64.update(data);
+                    });
+                    md5.update(data);
+                });
+                return;
+            }
+        }
         self.xxh64.update(data);
         if let Some(md5) = &mut self.md5 {
             md5.update(data);
@@ -102,11 +116,16 @@ impl MultiHasher {
 
 pub fn hash_reader_multi(mut reader: impl Read, algos: ExtraAlgos) -> io::Result<MultiDigest> {
     let mut hasher = MultiHasher::new(algos);
-    let mut buf = vec![0u8; READ_SIZE];
+    let mut buf = vec![0u8; 64 * 1024];
     loop {
         match reader.read(&mut buf) {
             Ok(0) => return Ok(hasher.finish()),
-            Ok(n) => hasher.update(&buf[..n]),
+            Ok(n) => {
+                hasher.update(&buf[..n]);
+                if n == buf.len() && n < READ_SIZE {
+                    buf.resize(READ_SIZE, 0);
+                }
+            }
             Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
             Err(err) => return Err(err),
         }

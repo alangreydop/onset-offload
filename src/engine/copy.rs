@@ -224,12 +224,13 @@ pub fn copy_fan_out_multi_resumable(
             if block.is_empty() {
                 break;
             }
-            hasher.update(&block);
             position += block.len() as u64;
             let block = Arc::new(block);
             for queue in &mut queues {
                 send_or_retire(queue, Message::Block(Arc::clone(&block)));
             }
+            // Let both writers start while the reader computes the checksums.
+            hasher.update(&block);
             if let Some(report) = on_progress {
                 report(position);
             }

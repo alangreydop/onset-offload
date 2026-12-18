@@ -3,6 +3,7 @@
 //! Writes `Camera_Media/<roll>/ascmhl/<roll>.mhl` with MD5 hashes and verifies
 //! an existing hashlist.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -11,6 +12,7 @@ use crate::common::{
     collect_files_strict, md5_file, mtime_iso, now_iso_seconds_tz, portable_name, safe_token,
     xml_escape, LinkPolicy,
 };
+use crate::engine::{map_batch, MAX_FILES};
 
 pub const ASC_NS: &str = "urn:ASC:MHL:v2.0";
 
@@ -78,16 +80,32 @@ pub fn roll_files(roll_dir: &Path) -> std::io::Result<Vec<(PathBuf, String)>> {
     collect_files_strict(roll_dir, false, &["ascmhl"], LinkPolicy::RejectAll)
 }
 
-fn collect_hashes(roll_dir: &Path) -> Result<Vec<HashEntry>> {
+fn collect_hashes(roll_dir: &Path, verified: &BTreeMap<String, String>) -> Result<Vec<HashEntry>> {
     let mut entries = Vec::new();
+    let mut matched = std::collections::BTreeSet::new();
     for (path, rel) in roll_files(roll_dir)? {
         let meta = std::fs::metadata(&path)?;
+        let md5 = if let Some((key, source)) = verified.get_key_value(&portable_name(&rel)) {
+            if !matched.insert(key) {
+                return Err(AscMhlError(format!("ambiguous ASC MHL path: {rel}")));
+            }
+            source.clone()
+        } else {
+            // Standalone MHL creation and pre-existing clips still need a hash.
+            md5_file(&path)?
+        };
         entries.push(HashEntry {
             relative_path: rel,
             size: meta.len(),
             last_modified: mtime_iso(&path)?,
-            md5: md5_file(&path)?,
+            md5,
         });
+    }
+    if matched.len() != verified.len() {
+        return Err(AscMhlError(format!(
+            "ASC MHL: verified files missing in {}",
+            roll_dir.display()
+        )));
     }
     if entries.is_empty() {
         return Err(AscMhlError(format!(
@@ -266,7 +284,18 @@ pub fn create(
             path.display()
         )));
     }
-    let entries = collect_hashes(roll_dir)?;
+    let entries = collect_hashes(roll_dir, &BTreeMap::new())?;
+    save_entries(roll_dir, path, entries, author, location, comment)
+}
+
+fn save_entries(
+    roll_dir: &Path,
+    path: PathBuf,
+    entries: Vec<HashEntry>,
+    author: Option<&str>,
+    location: Option<&str>,
+    comment: Option<&str>,
+) -> Result<CreateResult> {
     write_mhl(&path, &entries, author, location, comment)?;
     Ok(CreateResult {
         roll_dir: roll_dir.to_path_buf(),
@@ -274,6 +303,23 @@ pub fn create(
         files: entries.len(),
         bytes: entries.iter().map(|entry| entry.size).sum(),
     })
+}
+
+pub(crate) fn create_for_intake(
+    roll_dir: &Path,
+    roll: &str,
+    author: &str,
+    verified: &BTreeMap<String, String>,
+) -> Result<CreateResult> {
+    let entries = collect_hashes(roll_dir, verified)?;
+    save_entries(
+        roll_dir,
+        mhl_path(roll_dir, roll),
+        entries,
+        Some(author),
+        None,
+        Some("Internal ASC MHL alternative; verify before card release."),
+    )
 }
 
 pub fn verify(roll_dir: &Path, roll: &str, mhl: Option<&Path>) -> Result<VerifyResult> {
@@ -297,26 +343,31 @@ pub fn verify(roll_dir: &Path, roll: &str, mhl: Option<&Path>) -> Result<VerifyR
     let mut missing = 0;
     let mut mismatch = 0;
     let mut size_mismatch = 0;
-    for entry in &entries {
-        // B06: confinar rutas del manifest al roll — `../outside.mxf` o
-        // rutas absolutas no pueden hacer hash fuera del roll.
-        // Wave 2: también rechazar symlinks físicos en el target.
-        let target =
-            match crate::common::resolve_regular_file_beneath(roll_dir, &entry.relative_path) {
-                Ok(p) => p,
-                Err(e) => return Err(AscMhlError(e)),
+    for batch in entries.chunks(MAX_FILES) {
+        let checks = map_batch(batch, |_, entry| -> Result<_> {
+            // Resolve every manifest path beneath the roll before opening it.
+            let target =
+                crate::common::resolve_regular_file_beneath(roll_dir, &entry.relative_path)
+                    .map_err(AscMhlError)?;
+            if !target.exists() {
+                return Ok(None);
+            }
+            let size = std::fs::metadata(&target)?.len();
+            Ok(Some((size == entry.size, md5_file(&target)? == entry.md5)))
+        });
+        for check in checks {
+            let Some((size_ok, hash_ok)) = check? else {
+                missing += 1;
+                continue;
             };
-        if !target.exists() {
-            missing += 1;
-            continue;
-        }
-        if std::fs::metadata(&target).map(|m| m.len()).unwrap_or(0) != entry.size {
-            size_mismatch += 1;
-        }
-        if md5_file(&target)? == entry.md5 {
-            ok += 1;
-        } else {
-            mismatch += 1;
+            if !size_ok {
+                size_mismatch += 1;
+            }
+            if hash_ok {
+                ok += 1;
+            } else {
+                mismatch += 1;
+            }
         }
     }
     let listed: std::collections::HashSet<String> = entries
@@ -349,6 +400,22 @@ impl VerifyResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn intake_catches_changes_after_copy_and_hashes_preexisting_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let clip = dir.join("new.mov");
+        std::fs::write(&clip, b"good").unwrap();
+        let expected = BTreeMap::from([("new.mov".into(), md5_file(&clip).unwrap())]);
+        std::fs::write(dir.join("old.mov"), b"existing").unwrap();
+        std::fs::write(&clip, b"evil").unwrap();
+        create_for_intake(dir, "ROLL", "DIT", &expected).unwrap();
+        let check = verify(dir, "ROLL", None).unwrap();
+        assert_eq!((check.ok, check.mismatch), (1, 1));
+        std::fs::remove_file(clip).unwrap();
+        assert!(create_for_intake(dir, "ROLL", "DIT", &expected).is_err());
+    }
+
     #[test]
     fn mhl_creatorinfo_uses_product_branding_and_cargo_version() {
         let tmp = tempfile::tempdir().unwrap();

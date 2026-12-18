@@ -2,7 +2,7 @@
 //! newday, verified copy, ASC MHL, camera report, proxies, and per-card
 //! workflow logs with the Card Release Gate.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::{json, Value};
@@ -1791,31 +1791,35 @@ fn card_intake_steps(req: &mut CardIntakeRequest) -> Result<CardIntakeOutcome> {
         newday_output = sections.join("\n\n");
     }
 
+    let mut verified_md5 = BTreeMap::new();
     let mut copy_output = "(skipped)".to_string();
     if req.copy_plan_b {
-        let summary = offload::ingest(&offload::IngestRequest {
-            root: req.root.clone(),
-            root2: req.root2.clone(),
-            shootday: shootday.clone(),
-            camera: req.camera.clone(),
-            roll: Some(req.roll.clone()),
-            source: req.source.clone(),
-            layout: "netflix-fi".into(),
-            media_kind: req.media_kind.clone(),
-            dry_run: false,
-            // NUNCA derivar overwrite
-            // de `force`. Los presets llevan force:true (regenerar reportes);
-            // si armara overwrite, re-ingestar un roll con contenido distinto
-            // pisaria la OCF sellada en ambos destinos sin aviso — y la
-            // tarjeta origen puede estar ya formateada. Re-ingestas identicas
-            // siguen siendo idempotentes ("ya existe, hash ok"); las distintas
-            // fallan con "existe distinto" y el operador decide a mano.
-            overwrite: false,
-            parallel_destinations: req.root2.is_some(),
-            verify_source: req.verify_source,
-            no_resume: false,
-            project: req.project.clone(),
-        })
+        let summary = offload::ingest_with_md5(
+            &offload::IngestRequest {
+                root: req.root.clone(),
+                root2: req.root2.clone(),
+                shootday: shootday.clone(),
+                camera: req.camera.clone(),
+                roll: Some(req.roll.clone()),
+                source: req.source.clone(),
+                layout: "netflix-fi".into(),
+                media_kind: req.media_kind.clone(),
+                dry_run: false,
+                // NUNCA derivar overwrite
+                // de `force`. Los presets llevan force:true (regenerar reportes);
+                // si armara overwrite, re-ingestar un roll con contenido distinto
+                // pisaria la OCF sellada en ambos destinos sin aviso — y la
+                // tarjeta origen puede estar ya formateada. Re-ingestas identicas
+                // siguen siendo idempotentes ("ya existe, hash ok"); las distintas
+                // fallan con "existe distinto" y el operador decide a mano.
+                overwrite: false,
+                parallel_destinations: req.root2.is_some(),
+                verify_source: req.verify_source,
+                no_resume: false,
+                project: req.project.clone(),
+            },
+            req.asc_mhl.then_some(&mut verified_md5),
+        )
         .map_err(|e| WorkflowError(e.to_string()))?;
         if let Some(path) = &req.claim {
             warn_claim(crate::undo::update_claim(path, |claim| {
@@ -1852,8 +1856,7 @@ fn card_intake_steps(req: &mut CardIntakeRequest) -> Result<CardIntakeOutcome> {
 
     let mut asc_mhl_output = "(skipped)".to_string();
     if req.asc_mhl {
-        let mut sections = Vec::new();
-        for root in &roots {
+        let seal = |root: &Path| -> Result<String> {
             let roll_dir = production_roll_dir(
                 &req.project.layout,
                 root,
@@ -1868,14 +1871,11 @@ fn card_intake_steps(req: &mut CardIntakeRequest) -> Result<CardIntakeOutcome> {
                 )));
             }
             let section = {
-                let created = ascmhl::create(
+                let created = ascmhl::create_for_intake(
                     &roll_dir,
                     &req.roll,
-                    None,
-                    true,
-                    Some(&req.project.ascmhl_author),
-                    None,
-                    Some("Internal ASC MHL alternative; verify before card release."),
+                    &req.project.ascmhl_author,
+                    &verified_md5,
                 )
                 .map_err(|e| WorkflowError(e.to_string()))?;
                 let verified = ascmhl::verify(&roll_dir, &req.roll, None)
@@ -1899,9 +1899,19 @@ fn card_intake_steps(req: &mut CardIntakeRequest) -> Result<CardIntakeOutcome> {
                     verified.ok
                 )
             };
-            sections.push(section);
-        }
-        asc_mhl_output = sections.join("\n\n");
+            Ok(section)
+        };
+        // Finish both independent verifications, then report in root order.
+        asc_mhl_output = if let [primary, backup] = roots.as_slice() {
+            std::thread::scope(|scope| {
+                let other = scope.spawn(|| seal(backup));
+                let first = seal(primary);
+                let second = other.join().expect("MHL verification worker panicked");
+                Ok::<_, WorkflowError>([first?, second?].join("\n\n"))
+            })?
+        } else {
+            seal(&req.root)?
+        };
     }
 
     if req.media_kind == "sound" {
