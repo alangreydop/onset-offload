@@ -6,7 +6,7 @@
 
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender};
 use std::sync::Arc;
@@ -17,7 +17,6 @@ use super::hash::{ExtraAlgos, HashCheckpoint, MultiHasher};
 /// Suffix of a file that is still being written.
 pub const PART_SUFFIX: &str = ".onsetpart";
 
-const BLOCK_SIZE: usize = 4 * 1024 * 1024;
 /// Blocks waiting per destination before the reader has to wait.
 const QUEUE_BLOCKS: usize = 4;
 const CHECKPOINT_EVERY: u64 = 32 * 1024 * 1024;
@@ -218,12 +217,8 @@ pub fn copy_fan_out_multi_resumable(
         }
 
         let mut last_checkpoint = position;
-        loop {
-            // On error the queues drop without `Finish`, so nothing is published.
-            let block = read_block(&mut reader)?;
-            if block.is_empty() {
-                break;
-            }
+        // A read error exits before Finish, so no partial can be published.
+        super::stream_file(reader, |block| {
             position += block.len() as u64;
             let block = Arc::new(block);
             for queue in &mut queues {
@@ -244,7 +239,8 @@ pub fn copy_fan_out_multi_resumable(
                     }
                 }
             }
-        }
+            Arc::try_unwrap(block).unwrap_or_default()
+        })?;
         for queue in &mut queues {
             send_or_retire(queue, Message::Finish);
         }
@@ -267,12 +263,6 @@ pub fn copy_fan_out_multi_resumable(
             destinations,
         })
     })
-}
-
-fn read_block(reader: &mut File) -> io::Result<Vec<u8>> {
-    let mut block = Vec::with_capacity(BLOCK_SIZE);
-    reader.take(BLOCK_SIZE as u64).read_to_end(&mut block)?;
-    Ok(block)
 }
 
 /// A worker that hit an error has hung up; stop feeding it. Its error comes

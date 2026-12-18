@@ -511,3 +511,26 @@ fn only_a_checklist_filled_with_pass_or_na_leaves_nothing_pending() {
         );
     }
 }
+
+#[test]
+fn card_inventory_reports_a_missing_name_before_hashing_unrelated_clips() {
+    let tmp = tempfile::tempdir().unwrap();
+    let roots = day_with_gate(tmp.path(), "PASS");
+    let source = tmp.path().join("card");
+    mkdirs(&source);
+    fs::write(source.join("A001C001.MXF"), b"new bytes").unwrap();
+    fs::write(source.join("Z-last.MXF"), b"not copied").unwrap();
+    let card = Card {
+        source: &source,
+        roll: "auto",
+        media_kind: "camera",
+    };
+    let reason = onset_offload::release_check::find_card_copy(
+        &LayoutSpec::default(),
+        &roots,
+        SHOOTDAY,
+        &card,
+    )
+    .unwrap_err();
+    assert!(reason.contains("Z-last.MXF"), "{reason}");
+}

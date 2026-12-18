@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.8
+
+- Read ahead one block on large files and reuse buffers. Process up to four independent clips or twelve small files in each batch.
+- Verify rolls on both destinations in parallel. Check the entire card inventory against the recorded names before hashing so an incomplete roll can be rejected immediately. A successful match still requires every digest on every drive.
+
 ## 0.1.7
 
 - Copy up to three independent clips concurrently and verify large destination files in parallel. Keep ordered manifests and full XXH64, MD5 and SHA-1 checks.

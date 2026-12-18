@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use crate::ascmhl::{mhl_path, ASC_NS};
 use crate::common::{collect_files_strict, day_group_slugs, portable_name, LinkPolicy};
+use crate::engine::{map_batch, CLIP_STREAMS};
 use crate::project::LayoutSpec;
 use crate::strings::trf;
 use crate::workflow::{production_roll_dir, report_dir, validate_report};
@@ -351,16 +352,21 @@ pub fn rehash_day(
         };
         for (roll, slugs) in &rolls {
             for slug in slugs {
-                for root in roots {
-                    match rehash_roll(layout, root, slug, roll, media_kind) {
-                        Ok(()) => {
-                            say(&format!("OK: {roll} ({})", root.display()));
-                            out.ok += 1;
-                        }
-                        Err(err) => {
-                            let msg = format!("{roll} en {} — {err}", root.display());
-                            say(&format!("FALLO: {msg}"));
-                            out.errors.push(msg);
+                for batch in roots.chunks(2) {
+                    let checks = map_batch(batch, |_, root| {
+                        rehash_roll(layout, root, slug, roll, media_kind)
+                    });
+                    for (root, result) in batch.iter().zip(checks) {
+                        match result {
+                            Ok(()) => {
+                                say(&format!("OK: {roll} ({})", root.display()));
+                                out.ok += 1;
+                            }
+                            Err(err) => {
+                                let msg = format!("{roll} en {} — {err}", root.display());
+                                say(&format!("FALLO: {msg}"));
+                                out.errors.push(msg);
+                            }
                         }
                     }
                 }
@@ -479,18 +485,33 @@ pub fn find_card_copy(
             }
         }
     }
-    for (path, rel) in &files {
-        let rel_key = portable_name(rel);
-        candidates.retain(|(_, records)| records.iter().all(|r| r.contains_key(&rel_key)));
-        if !candidates.is_empty() {
-            let md5 = crate::common::md5_file(path)
-                .map_err(|e| format!("no se pudo leer {} de la tarjeta: {e}", path.display()))?;
-            candidates.retain(|(_, records)| records.iter().all(|r| r[&rel_key] == md5));
-        }
+    // A missing name rules out a roll without reading gigabytes of unrelated
+    // media. A positive match still requires every hash on every destination.
+    let absent = |rel: &str| {
+        format!(
+        "ningún roll de la jornada contiene la tarjeta entera en todos los discos (falta o es distinto: {rel})"
+    )
+    };
+    let mut inventory = Vec::with_capacity(files.len());
+    for (path, rel) in files {
+        let key = portable_name(&rel);
+        candidates.retain(|(_, records)| records.iter().all(|r| r.contains_key(&key)));
         if candidates.is_empty() {
-            return Err(format!(
-                "ningún roll de la jornada contiene la tarjeta entera en todos los discos (falta o es distinto: {rel})"
-            ));
+            return Err(absent(&rel));
+        }
+        inventory.push((path, key));
+    }
+    for batch in inventory.chunks(CLIP_STREAMS) {
+        let hashes = map_batch(batch, |_, (path, _)| {
+            crate::common::md5_file(path)
+                .map_err(|e| format!("no se pudo leer {} de la tarjeta: {e}", path.display()))
+        });
+        for ((_, key), hash) in batch.iter().zip(hashes) {
+            let hash = hash?;
+            candidates.retain(|(_, records)| records.iter().all(|r| r[key] == hash));
+            if candidates.is_empty() {
+                return Err(absent(key));
+            }
         }
     }
     Ok(candidates.remove(0).0)

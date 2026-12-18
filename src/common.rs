@@ -2,7 +2,7 @@
 //! walking with the same skip rules, hashing, ISO timestamps).
 
 use std::fs::File;
-use std::io::Read;
+
 use std::path::{Path, PathBuf};
 
 use md5::{Digest as Md5Digest, Md5};
@@ -121,16 +121,11 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn hash_file<D: Md5Digest>(path: &Path) -> std::io::Result<String> {
-    let mut file = File::open(path)?;
     let mut hasher = D::new();
-    let mut buf = vec![0u8; CHUNK];
-    loop {
-        let read = file.read(&mut buf)?;
-        if read == 0 {
-            break;
-        }
-        Md5Digest::update(&mut hasher, &buf[..read]);
-    }
+    crate::engine::stream_file(File::open(path)?, |buf| {
+        Md5Digest::update(&mut hasher, &buf);
+        buf
+    })?;
     Ok(hex(&hasher.finalize()))
 }
 
@@ -149,14 +144,15 @@ pub use crate::engine::hash::MultiDigest;
 /// checksums. Replaces the SHA-256-only `sha256_file` on the offload write path
 /// (`sha256_file` stays for verifying legacy SHA-256 rolls).
 pub fn multi_hash_file(path: &Path) -> std::io::Result<MultiDigest> {
-    let file = File::open(path)?;
-    crate::engine::hash::hash_reader_multi(
-        std::io::BufReader::new(file),
-        crate::engine::hash::ExtraAlgos {
-            md5: true,
-            sha1: true,
-        },
-    )
+    let mut hasher = crate::engine::hash::MultiHasher::new(crate::engine::hash::ExtraAlgos {
+        md5: true,
+        sha1: true,
+    });
+    crate::engine::stream_file(File::open(path)?, |buf| {
+        hasher.update(&buf);
+        buf
+    })?;
+    Ok(hasher.finish())
 }
 
 /// Walk `source` returning (absolute, relative-posix) pairs, sorted by relative

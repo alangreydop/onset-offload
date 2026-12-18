@@ -12,7 +12,7 @@ use crate::common::{
     collect_files_strict, md5_file, mtime_iso, now_iso_seconds_tz, portable_name, safe_token,
     xml_escape, LinkPolicy,
 };
-use crate::engine::{map_batch, MAX_FILES};
+use crate::engine::{map_batch, CLIP_STREAMS};
 
 pub const ASC_NS: &str = "urn:ASC:MHL:v2.0";
 
@@ -343,7 +343,7 @@ pub fn verify(roll_dir: &Path, roll: &str, mhl: Option<&Path>) -> Result<VerifyR
     let mut missing = 0;
     let mut mismatch = 0;
     let mut size_mismatch = 0;
-    for batch in entries.chunks(MAX_FILES) {
+    for batch in entries.chunks(CLIP_STREAMS) {
         let checks = map_batch(batch, |_, entry| -> Result<_> {
             // Resolve every manifest path beneath the roll before opening it.
             let target =

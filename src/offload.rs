@@ -17,7 +17,7 @@ use crate::engine::copy::{
     copy_fan_out_multi_resumable, DestinationWriter, LocalWriter, ResumeFrom,
 };
 use crate::engine::hash::{ExtraAlgos, HashCheckpoint};
-use crate::engine::{map_batch, MAX_FILES};
+use crate::engine::{batch_width, map_batch, CLIP_STREAMS, MAX_FILES};
 use crate::project::{LayoutSpec, Project};
 
 pub const VALID_CAMERAS: [&str; 4] = ["A_CAM", "B_CAM", "C_CAM", "DRONE"];
@@ -1614,7 +1614,8 @@ pub(crate) fn ingest_with_md5(
     let mut bytes_done_before_file: u64 = 0;
     let mut next = 0;
     while next < src_files.len() {
-        let count = copy_batch_len(&src_files[next..]);
+        let width = batch_width(file_sizes[next..].iter().copied());
+        let count = copy_batch_len(&src_files[next..src_files.len().min(next + width)]);
         let batch = &src_files[next..next + count];
         // Position callbacks are absolute (including resumed prefixes).
         // Serialize summation and emission so a slower worker cannot rewind the UI.
@@ -1693,12 +1694,17 @@ pub(crate) fn ingest_with_md5(
     // the card does not return the same way twice gets no checksum, so a later
     // `offload verify` cannot call it good.
     let mut unstable: Option<OffloadError> = None;
-    for (rel, source, digest) in &source_digests {
-        if let Err(err) = reverify_source(source, digest) {
-            for result in &mut results {
-                result.reject(rel, &err.0);
+    for batch in source_digests.chunks(CLIP_STREAMS) {
+        let checks = map_batch(batch, |_, (_, source, digest)| {
+            reverify_source(source, digest)
+        });
+        for ((rel, _, _), check) in batch.iter().zip(checks) {
+            if let Err(err) = check {
+                for result in &mut results {
+                    result.reject(rel, &err.0);
+                }
+                unstable.get_or_insert(err);
             }
-            unstable.get_or_insert(err);
         }
     }
     for result in &results {
@@ -2005,38 +2011,40 @@ pub fn verify(
         extra: 0,
         clip_warnings: Vec::new(),
     };
-    for (rel, algos) in &expected {
-        // B06: confinar rutas del checksum al roll — `../outside.mxf`
-        // o rutas absolutas no pueden hacer hash fuera del roll.
-        // Wave 2: también rechazar symlinks físicos en el target.
-        let target = match crate::common::resolve_regular_file_beneath(&ocf, rel) {
-            Ok(p) => p,
-            Err(e) => return Err(OffloadError(e)),
-        };
-        if !target.exists() {
-            println!("MISSING  {rel}");
-            outcome.missing += 1;
-            continue;
-        }
-        // One read pass for the multi-hash; SHA-256 only when a legacy entry needs it.
-        let digest = multi_hash_file(&target)?;
-        let legacy_sha256 = if algos.contains_key("sha256") {
-            Some(sha256_file(&target)?)
-        } else {
-            None
-        };
-        let matches = algos.iter().all(|(algo, want)| {
-            let got = match *algo {
-                "sha256" => legacy_sha256.clone().unwrap_or_default(),
-                other => multi_algo_hex(&digest, other).unwrap_or_default(),
-            };
-            &got == want
+    // Keep diagnostics ordered even when disks complete reads out of order.
+    let files: Vec<_> = expected.iter().collect();
+    for batch in files.chunks(CLIP_STREAMS) {
+        let checks = map_batch(batch, |_, &(rel, algos)| -> Result<Option<bool>> {
+            let target =
+                crate::common::resolve_regular_file_beneath(&ocf, rel).map_err(OffloadError)?;
+            if !target.try_exists()? {
+                return Ok(None);
+            }
+            let digest = multi_hash_file(&target)?;
+            for (&algo, want) in algos {
+                let got = if algo == "sha256" {
+                    sha256_file(&target)?
+                } else {
+                    multi_algo_hex(&digest, algo).unwrap_or_default()
+                };
+                if &got != want {
+                    return Ok(Some(false));
+                }
+            }
+            Ok(Some(true))
         });
-        if matches {
-            outcome.ok += 1;
-        } else {
-            println!("MISMATCH {rel}");
-            outcome.mismatch += 1;
+        for ((rel, _), check) in batch.iter().zip(checks) {
+            match check? {
+                Some(true) => outcome.ok += 1,
+                Some(false) => {
+                    println!("MISMATCH {rel}");
+                    outcome.mismatch += 1;
+                }
+                None => {
+                    println!("MISSING  {rel}");
+                    outcome.missing += 1;
+                }
+            }
         }
     }
     let listed: std::collections::BTreeSet<String> =
@@ -2319,7 +2327,7 @@ mod tests {
                 .collect();
             copy_batch_len(&paths)
         };
-        assert_eq!(batch(&["A.mov", "B.mov", "C.mov", "D.mov"]), 3);
+        assert_eq!(batch(&["A.mov", "B.mov", "C.mov", "D.mov"]), 4);
         assert_eq!(batch(&["A.mov", "a.MOV"]), 1);
         assert_eq!(batch(&["A.mov", "A.mov.onsetpart"]), 1);
         assert_eq!(batch(&["A.mov", "B.mov"]), 2);
