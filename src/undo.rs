@@ -303,18 +303,6 @@ fn scope_is_sane(scope: &Scope) -> bool {
             .all(|a| no_parent(a) && a.starts_with(&scope.root) && a != &scope.root)
 }
 
-fn pid_alive(pid: u32) -> bool {
-    #[cfg(unix)]
-    {
-        unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = pid;
-        true
-    }
-}
-
 /// Guard (f): does this manifest list files copied into one of the claimed
 /// folders? Compared without the mount point, which changes when a disk is
 /// mounted again. Unreadable counts as yes: it cannot be ruled out.
@@ -422,7 +410,7 @@ pub fn plan_undo(snapshot: &Snapshot, claim: Option<&Claim>, assume_ended_now: b
                 let holder = std::fs::read_to_string(&path)
                     .ok()
                     .and_then(|t| t.trim().parse::<u32>().ok());
-                if let Some(pid) = holder.filter(|&pid| pid_alive(pid)) {
+                if let Some(pid) = holder.filter(|&pid| crate::offload::pid_is_alive(pid)) {
                     plan.refusal = Some(format!(
                         "el roll sigue bloqueado por un proceso vivo (PID {pid}): {}",
                         path.display()

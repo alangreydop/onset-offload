@@ -152,20 +152,45 @@ impl Drop for IngestLocks {
     }
 }
 
-/// ¿Sigue vivo el proceso que dejó el lock? En unix, `kill(pid, 0)` sin
-/// mandar señal. Fuera de unix no hay chequeo portátil barato: se asume
-/// vivo (conservador — el mensaje de rechazo ya explica cómo despejar un
-/// lock huérfano a mano).
-fn pid_is_alive(pid: u32) -> bool {
+/// Only reclaim a lock if the owner is known to have exited.
+pub(crate) fn pid_is_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return true;
+    }
     #[cfg(unix)]
     {
-        unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+        let Ok(pid) = libc::pid_t::try_from(pid) else {
+            return true;
+        };
+        (unsafe { libc::kill(pid, 0) == 0 })
+            || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        let _ = pid;
-        true
+        use std::ffi::c_void;
+        const SYNCHRONIZE: u32 = 0x0010_0000;
+        const ERROR_INVALID_PARAMETER: i32 = 87;
+        const WAIT_OBJECT_0: u32 = 0;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+            fn WaitForSingleObject(handle: *mut c_void, milliseconds: u32) -> u32;
+            fn CloseHandle(handle: *mut c_void) -> i32;
+        }
+        // SAFETY: the non-null handle is owned here and closed once after polling.
+        unsafe {
+            let handle = OpenProcess(SYNCHRONIZE, 0, pid);
+            if handle.is_null() {
+                return std::io::Error::last_os_error().raw_os_error()
+                    != Some(ERROR_INVALID_PARAMETER);
+            }
+            let state = WaitForSingleObject(handle, 0);
+            CloseHandle(handle);
+            state != WAIT_OBJECT_0
+        }
     }
+    #[cfg(not(any(unix, windows)))]
+    true
 }
 
 fn try_create_lock(path: &Path) -> std::io::Result<()> {
@@ -794,11 +819,41 @@ fn rename_exclusive(source: &Path, destination: &Path) -> std::io::Result<()> {
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "android")))]
+#[cfg(windows)]
 fn rename_exclusive(source: &Path, destination: &Path) -> std::io::Result<()> {
-    // Windows rename already refuses an existing destination. Other targets
-    // remain fail-closed under the same std behavior.
-    std::fs::rename(source, destination)
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn MoveFileExW(source: *const u16, destination: *const u16, flags: u32) -> i32;
+    }
+
+    fn wide(path: &Path) -> std::io::Result<Vec<u16>> {
+        let mut units: Vec<_> = path.as_os_str().encode_wide().collect();
+        if units.contains(&0) {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        units.push(0);
+        Ok(units)
+    }
+
+    let source = wide(source)?;
+    let destination = wide(destination)?;
+    // SAFETY: both UTF-16 buffers are NUL-terminated and live through the call.
+    // Zero flags prohibit both replacement and cross-volume copy/delete.
+    if unsafe { MoveFileExW(source.as_ptr(), destination.as_ptr(), 0) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(any(
+    windows,
+    target_os = "macos",
+    target_os = "linux",
+    target_os = "android"
+)))]
+fn rename_exclusive(source: &Path, destination: &Path) -> std::io::Result<()> {
+    rename_if_free(source, destination)
 }
 
 /// Nanoseconds since the Unix epoch of `path`'s mtime, or 0 if it can't be

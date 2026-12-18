@@ -83,7 +83,6 @@ fn ingest_refuses_a_roll_locked_by_a_live_process() {
 /// Lock huérfano de un proceso MUERTO (crash/kill -9 a mitad de copia): se
 /// limpia solo y la ingesta procede; al terminar bien, el lock desaparece.
 #[test]
-#[cfg(unix)]
 fn ingest_clears_a_stale_lock_and_cleans_up_after_itself() {
     let tmp = tempfile::tempdir().unwrap();
     let source = card_with_one_clip(tmp.path());
@@ -91,9 +90,11 @@ fn ingest_clears_a_stale_lock_and_cleans_up_after_itself() {
     let lock = roll_lock_path(&root);
     fs::create_dir_all(lock.parent().unwrap()).unwrap();
     // Un PID garantizado muerto: hijo ya esperado (reaped).
-    let mut child = std::process::Command::new("true")
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("--list")
+        .stdout(std::process::Stdio::null())
         .spawn()
-        .expect("spawn true");
+        .expect("spawn test process");
     let dead_pid = child.id();
     child.wait().unwrap();
     fs::write(&lock, dead_pid.to_string()).unwrap();
