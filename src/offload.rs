@@ -697,8 +697,10 @@ fn verify_resume_prefix(source: &Path, part: &Path, offset: u64) -> std::io::Res
 
     let mut source = std::fs::File::open(source)?;
     let mut part = std::fs::File::open(part)?;
-    let mut source_buf = [0u8; 1024 * 1024];
-    let mut part_buf = [0u8; 1024 * 1024];
+    // Keep both buffers off the worker stack and reuse them across the prefix.
+    let capacity = offset.min(crate::common::CHUNK as u64) as usize;
+    let mut source_buf = vec![0u8; capacity];
+    let mut part_buf = vec![0u8; capacity];
     let mut remaining = offset;
     while remaining > 0 {
         let wanted = remaining.min(source_buf.len() as u64) as usize;
@@ -2234,6 +2236,42 @@ mod tests {
         verify_resume_prefix(&source, &matching, 4).unwrap();
         assert!(verify_resume_prefix(&source, &mismatching, 4).is_err());
         assert_eq!(std::fs::read(&mismatching).unwrap(), b"ZZZZXXXX");
+    }
+
+    #[test]
+    fn resume_prefix_crosses_blocks_on_a_small_stack() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source.bin");
+        let part = dir.path().join("clip.onsetpart");
+        let mut bytes = vec![0x41; crate::common::CHUNK + 2];
+        std::fs::write(&source, &bytes).unwrap();
+        bytes[crate::common::CHUNK] = 0x42;
+        std::fs::write(&part, &bytes).unwrap();
+
+        // Keep the thread smaller than one comparison buffer, even on hosts
+        // where the default test stack can accommodate both buffers.
+        std::thread::Builder::new()
+            .name("resume-prefix".into())
+            .stack_size(512 * 1024)
+            .spawn(move || {
+                let boundary = crate::common::CHUNK as u64;
+                verify_resume_prefix(&source, &part, boundary).unwrap();
+                assert!(verify_resume_prefix(&source, &part, boundary + 1).is_err());
+                assert_eq!(std::fs::read(&part).unwrap(), bytes);
+
+                std::fs::write(&source, &bytes).unwrap();
+                verify_resume_prefix(&source, &part, boundary + 2).unwrap();
+                std::fs::write(&part, &bytes[..crate::common::CHUNK]).unwrap();
+                assert_eq!(
+                    verify_resume_prefix(&source, &part, boundary + 1)
+                        .unwrap_err()
+                        .kind(),
+                    std::io::ErrorKind::UnexpectedEof
+                );
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]
