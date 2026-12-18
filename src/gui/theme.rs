@@ -1,6 +1,12 @@
 //! Visual tokens and chrome for the "Consola" design system: color
 //! constants, the egui style, hairline/check painting primitives and the
 //! shared panel frames. Pure look — no state, no layout logic.
+//!
+//! Rediseño 2026-12 (`docs/decisions/0004-ui-redesign.md`): la paleta y las
+//! medidas vienen de la propuesta aprobada (`propuesta/` y su generador
+//! `herramientas/dibujo.py`): un solo nivel de recuadros (tarjeta sobre
+//! lienzo), barras de cabecera/pie en su propio tono, rellenos semánticos
+//! que pasan 4,5:1 con texto blanco y escala tipográfica 13/15/18/22.
 
 #![cfg_attr(test, allow(dead_code))]
 
@@ -8,7 +14,7 @@ use super::*;
 #[cfg(not(test))]
 use std::sync::atomic::{AtomicU8, Ordering};
 
-pub(crate) const VISUAL_SYSTEM_ID: &str = "onset-offload-native-consola-redesign-2026-07";
+pub(crate) const VISUAL_SYSTEM_ID: &str = "onset-offload-ui-redesign-2026-12";
 
 /// Resolved Dark/Light. Design v3 (README §Apariencia, guideline 08): the
 /// app defaults to following the OS ("Automático"), which egui 0.34 already
@@ -83,28 +89,30 @@ pub(crate) fn sync_appearance(ctx: &egui::Context, config_value: &str) {
     }
 }
 
-// Tokens — "Consola" design tokens (styles.css
-// for dark, README §Apariencia for light). Layering is by FILL, not border:
-// surfaces get progressively lighter from canvas -> panel -> control, except
-// SURFACE_2() which is a RECESSED/inset tone (darker than the panel it sits in
-// in dark mode) used for nested rows and form fields. Kept as zero-arg
-// functions (not consts) so the theme can change at runtime; the ALLCAPS
-// names are deliberate — every call site is the exact old constant plus
-// `()`, nothing else changed.
+// Tokens — paleta de la propuesta 2026-12 (`herramientas/dibujo.py`,
+// variables CSS `.dark`/`.light`). Capas por RELLENO: lienzo (`BG_0`) →
+// tarjeta (`SURFACE_1`) → control (`SURFACE_3`); las barras de cabecera,
+// pie y el panel de la Jornada usan su propio tono (`BAR`). Un solo nivel
+// de recuadros: las tarjetas van sobre el lienzo con hairline, sin marcos
+// anidados. Kept as zero-arg functions (not consts) so the theme can change
+// at runtime.
 #[allow(non_snake_case)]
 pub(crate) fn BG_0() -> Color32 {
     match current_theme() {
-        Theme::Dark => Color32::from_rgb(0x00, 0x00, 0x00),
-        Theme::Light => Color32::from_rgb(0xec, 0xec, 0xee),
+        Theme::Dark => Color32::from_rgb(0x14, 0x14, 0x16),
+        Theme::Light => Color32::from_rgb(0xf3, 0xf3, 0xf5),
     }
 }
 #[allow(non_snake_case)]
 pub(crate) fn SURFACE_1() -> Color32 {
     match current_theme() {
-        Theme::Dark => Color32::from_rgb(0x1c, 0x1c, 0x1e),
+        Theme::Dark => Color32::from_rgb(0x1f, 0x1f, 0x22),
         Theme::Light => Color32::from_rgb(0xff, 0xff, 0xff),
     }
 }
+/// Tono hundido: filas y campos dentro de una tarjeta, y el fondo del
+/// registro. En oscuro es apenas más negro que el lienzo; en claro, apenas
+/// más gris.
 #[allow(non_snake_case)]
 pub(crate) fn SURFACE_2() -> Color32 {
     match current_theme() {
@@ -112,11 +120,40 @@ pub(crate) fn SURFACE_2() -> Color32 {
         Theme::Light => Color32::from_rgb(0xf5, 0xf5, 0xf7),
     }
 }
+/// Control en reposo (`.btn`/`.in`/`.seg` del dibujo): el botón secundario
+/// y el campo de formulario nacen en este tono, no en el de la tarjeta.
 #[allow(non_snake_case)]
 pub(crate) fn SURFACE_3() -> Color32 {
     match current_theme() {
-        Theme::Dark => Color32::from_rgb(0x2c, 0x2c, 0x2e),
-        Theme::Light => Color32::from_rgb(0xe5, 0xe5, 0xea),
+        Theme::Dark => Color32::from_rgb(0x2c, 0x2c, 0x30),
+        Theme::Light => Color32::from_rgb(0xe9, 0xe9, 0xed),
+    }
+}
+/// Hover de un control en reposo. El dibujo es estático y no da hover; se
+/// toma el ctl aclarado/oscurecido un paso en cada tema (decisión D-5 del
+/// ledger) porque egui necesita diferencia visible entre reposo y hover.
+#[allow(non_snake_case)]
+pub(crate) fn HOVER() -> Color32 {
+    match current_theme() {
+        Theme::Dark => Color32::from_rgb(0x38, 0x38, 0x3c),
+        Theme::Light => Color32::from_rgb(0xde, 0xde, 0xe3),
+    }
+}
+/// Barras: cabecera, pie y panel de la Jornada (`--barr`).
+#[allow(non_snake_case)]
+pub(crate) fn BAR() -> Color32 {
+    match current_theme() {
+        Theme::Dark => Color32::from_rgb(0x1a, 0x1a, 0x1c),
+        Theme::Light => Color32::from_rgb(0xff, 0xff, 0xff),
+    }
+}
+/// Riel de las barras de capacidad y del progreso dentro del botón
+/// (`--track`).
+#[allow(non_snake_case)]
+pub(crate) fn TRACK() -> Color32 {
+    match current_theme() {
+        Theme::Dark => Color32::from_rgb(0x3a, 0x3a, 0x3e),
+        Theme::Light => Color32::from_rgb(0xd9, 0xd9, 0xde),
     }
 }
 // DESIGN-QUESTION: README §Apariencia never gives the engine log's light
@@ -147,8 +184,8 @@ pub(crate) fn TEXT_SOFT() -> Color32 {
 #[allow(non_snake_case)]
 pub(crate) fn MUTED() -> Color32 {
     match current_theme() {
-        Theme::Dark => Color32::from_rgb(0x98, 0x98, 0x9d),
-        Theme::Light => Color32::from_rgb(0x6e, 0x6e, 0x73), // tertiaryLabel
+        Theme::Dark => Color32::from_rgb(0xa1, 0xa1, 0xa8),
+        Theme::Light => Color32::from_rgb(0x63, 0x63, 0x68),
     }
 }
 #[allow(non_snake_case)]
@@ -158,25 +195,37 @@ pub(crate) fn FAINT() -> Color32 {
         Theme::Light => Color32::from_rgb(0x8e, 0x8e, 0x93), // quaternaryLabel
     }
 }
-// Semantic accents: light values are Apple's own official light-background
-// variants (more saturated than dark, by contrast) — not the same hex
-// reused, per README §Apariencia.
+// Semantic accents. El azul de relleno es el de la propuesta: texto blanco
+// encima da 4,87 (oscuro) y 5,31 (claro); el azul viejo (#0a84ff/#007aff)
+// daba 3,65/4,02 y se descarta. `ink()` sigue dando la variante legible
+// para escribir AZUL sobre superficie (--accl del dibujo).
 #[allow(non_snake_case)]
 pub(crate) fn ACCENT() -> Color32 {
     match current_theme() {
-        Theme::Dark => Color32::from_rgb(0x0a, 0x84, 0xff),
-        Theme::Light => Color32::from_rgb(0x00, 0x7a, 0xff),
+        Theme::Dark => Color32::from_rgb(0x0a, 0x6f, 0xdb),
+        Theme::Light => Color32::from_rgb(0x00, 0x68, 0xd6),
     }
 }
 /// White text on an accent-filled control — legible on both the dark and
 /// light accent blue, so (unlike the others) this one never changes; kept
 /// as a real const rather than a theme-matched function.
 pub(crate) const ACCENT_INK: Color32 = Color32::from_rgb(0xff, 0xff, 0xff);
+/// Verde de VERIFICADO para texto e icono sobre superficie (--okl).
 #[allow(non_snake_case)]
 pub(crate) fn OK() -> Color32 {
     match current_theme() {
         Theme::Dark => Color32::from_rgb(0x30, 0xd1, 0x58),
         Theme::Light => Color32::from_rgb(0x34, 0xc7, 0x59),
+    }
+}
+/// Verde de RELLENO (botón de liberar, `.rel` del dibujo): oscuro y saturado
+/// para que el texto blanco pase de 4,5:1 (5,39 oscuro / 6,13 claro). El
+/// `OK()` bright no pasaría con blanco encima.
+#[allow(non_snake_case)]
+pub(crate) fn OK_FILL() -> Color32 {
+    match current_theme() {
+        Theme::Dark => Color32::from_rgb(0x1f, 0x7a, 0x3a),
+        Theme::Light => Color32::from_rgb(0x1a, 0x70, 0x34),
     }
 }
 #[allow(non_snake_case)]
@@ -186,11 +235,23 @@ pub(crate) fn WARN() -> Color32 {
         Theme::Light => Color32::from_rgb(0xff, 0x95, 0x00),
     }
 }
+/// Rojo de AVISO (texto/icono): el rojo queda para el fallo, nunca para la
+/// acción principal («Reintentar» es azul).
 #[allow(non_snake_case)]
 pub(crate) fn FAIL() -> Color32 {
     match current_theme() {
         Theme::Dark => Color32::from_rgb(0xff, 0x45, 0x3a),
         Theme::Light => Color32::from_rgb(0xff, 0x3b, 0x30),
+    }
+}
+/// Rojo de RELLENO (deshacer con hold): lo bastante oscuro para el texto
+/// blanco en los dos temas (5,9 / 6,7). El `FAIL()` bright no pasaría.
+#[allow(non_snake_case)]
+#[cfg(test)]
+pub(crate) fn FAIL_FILL() -> Color32 {
+    match current_theme() {
+        Theme::Dark => Color32::from_rgb(0xc0, 0x27, 0x1d),
+        Theme::Light => Color32::from_rgb(0xb4, 0x1f, 0x16),
     }
 }
 /// The shade of a semantic colour to WRITE with. The system colours are made
@@ -222,10 +283,9 @@ pub(crate) fn ink(color: Color32) -> Color32 {
 
 /// System colors carry meaning (accent=activo/primario, ok=verificado/backup,
 /// warn=aviso, fail=el color más importante) — never repurposed for decoration.
-/// Hairline base alpha, dark mode: rgba(255,255,255,.07). Light mode uses a
-/// different base color AND alpha (rgba(0,0,0,.09), README §Apariencia) —
-/// see `hairline_stroke`/`hairline_color`, which can't share one constant.
-pub(crate) const HAIRLINE_ALPHA: u8 = 18;
+/// Hairline base alpha: rgba(255,255,255,.09) oscuro y rgba(0,0,0,.10) claro
+/// (los valores del dibujo), no los .07/.09 anteriores.
+pub(crate) const HAIRLINE_ALPHA: u8 = 23;
 
 /// Role -> semantic color: fuente/primario are accent (activo/primario),
 /// backup is ok (verificado). Matches the design's `roleColor` map exactly.
@@ -237,29 +297,31 @@ pub(crate) fn slot_accent(field: &str) -> Color32 {
     }
 }
 
-// ---- Design v2 spacing/height tokens (guideline 07 §B10) — an 8pt grid
-// with a 4pt subgrid; every panel/control metric in the redesign traces
-// back to one of these values, never a bespoke number. (§B10 also names a
-// 24 "página" step; nothing in the egui port needs it yet — add it back
-// the day a real call site does, rather than carry a dead constant.)
+// ---- Espaciados y alturas — rejilla 4/8/12/16/24 de la propuesta 2026-12.
+// Cada métrica de control del rediseño se traza a uno de estos valores,
+// nunca un número propio.
 pub(crate) const SPACE_1: f32 = 4.0;
 pub(crate) const SPACE_2: f32 = 8.0;
 pub(crate) const SPACE_3: f32 = 12.0;
 pub(crate) const SPACE_4: f32 = 16.0;
-pub(crate) const SPACE_5: f32 = 20.0;
-/// Regular control height (fields, selects, segmented rows, eject) — the
-/// macOS HIG minimum click target, and a multiple of 4.
-pub(crate) const CONTROL_H: f32 = 28.0;
-/// Secondary/action button height (save, action grid).
+pub(crate) const SPACE_5: f32 = 24.0;
+/// Campo/select/fila segmentada (`.in`/`.seg` del dibujo): 32, no 28 — en un
+/// carro de DIT el blanco manda y 32 sigue siendo múltiplo de 8.
+pub(crate) const CONTROL_H: f32 = 32.0;
+/// Botón secundario de acción (`.btn` del dibujo).
 pub(crate) const BUTTON_H: f32 = 32.0;
-/// The one hero action (Ingestar).
-pub(crate) const HERO_H: f32 = 44.0;
+/// Botón grande del pie (`.big`) y héroe de acción (`.hero`): 48.
+pub(crate) const HERO_H: f32 = 48.0;
 
-// ---- Design v2 type scale (guideline 07 §A + README "Tipografía v2") ----
-// Weight is now a REAL font face, not `.strong()` (which only recolors
-// text in egui — never changes the glyph outline). 400/Regular has no
-// separate family: it's `FontFamily::Proportional`, already SF Pro Text
-// Regular via `fonts::definitions()`.
+// ---- Escala tipográfica aprobada: 13 / 15 / 18 / 22 ----
+// 13 = etiquetas, ayuda, botones y controles; 15 = cuerpo y botón grande;
+// 18 = nombre de disco y héroe; 22 = titular de estado y cifra de tiempo.
+// El peso es una cara real (`sf_text`), no `.strong()`.
+pub(crate) const TYPE_SMALL: f32 = 13.0;
+pub(crate) const TYPE_BODY: f32 = 15.0;
+pub(crate) const TYPE_TITLE: f32 = 18.0;
+pub(crate) const TYPE_HEADLINE: f32 = 22.0;
+
 pub(crate) const WEIGHT_MEDIUM: u16 = 500;
 pub(crate) const WEIGHT_SEMIBOLD: u16 = 600;
 pub(crate) const WEIGHT_BOLD: u16 = 700;
@@ -285,20 +347,34 @@ pub(crate) fn sf_text(text: impl Into<String>, size: f32, weight: u16, color: Co
         .color(ink(color))
 }
 
+// ---- Radios aprobados: 12 en tarjetas, 8 en controles y 10 en el héroe de
+// 48 (`.hero`/`.big` del dibujo). El único nivel de recuadros del rediseño
+// usa `RADIUS_CARD`; los marcos anidados viejos desaparecen.
+pub(crate) const RADIUS_CARD: u8 = 12;
+pub(crate) const RADIUS_CONTROL: u8 = 8;
+pub(crate) const RADIUS_HERO: u8 = 10;
+
 pub(crate) fn configure_style(ctx: &egui::Context) {
     let _visual_system_id = VISUAL_SYSTEM_ID;
     let mut style = (*ctx.global_style()).clone();
     // The egui-native chrome our own overrides below don't touch (text
     // cursor, window shadow, scrollbar defaults) still needs to match —
-    // Design v3 §Apariencia.
+    // Rediseño 2026-12: el lienzo es BG_0 y las tarjetas/flujos se pintan a
+    // mano sobre él; egui solo aporta el control genérico.
     style.visuals = match current_theme() {
         Theme::Dark => egui::Visuals::dark(),
         Theme::Light => egui::Visuals::light(),
     };
-    style.visuals.window_fill = SURFACE_1();
-    style.visuals.panel_fill = SURFACE_1();
+    style.visuals.window_fill = BG_0();
+    style.visuals.panel_fill = BG_0();
     style.visuals.extreme_bg_color = BG_0();
-    style.visuals.hyperlink_color = ACCENT();
+    // El enlace se escribe con la variante legible del azul, no con el
+    // relleno: #0a6fdb sobre #141416 no llega a 4,5:1.
+    style.visuals.hyperlink_color = ink(ACCENT());
+    // El texto de pista (hint) de los campos lleva color propio y opaco: la
+    // prueba de color exige alfa 255 en todo lo que pinta, y el hint por
+    // defecto viene con alfa.
+    style.visuals.weak_text_color = Some(TEXT_SOFT());
     style.visuals.selection.bg_fill = ACCENT();
     style.visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT());
     // Disabled controls must remain identifiable in a field UI without
@@ -309,12 +385,13 @@ pub(crate) fn configure_style(ctx: &egui::Context) {
     style.visuals.widgets.noninteractive.weak_bg_fill = SURFACE_2();
     style.visuals.widgets.noninteractive.bg_stroke = hairline_stroke();
     style.visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT());
-    style.visuals.widgets.inactive.bg_fill = SURFACE_2();
-    style.visuals.widgets.inactive.weak_bg_fill = SURFACE_2();
+    // Botón/segmento en reposo = ctl, como el `.btn` del dibujo.
+    style.visuals.widgets.inactive.bg_fill = SURFACE_3();
+    style.visuals.widgets.inactive.weak_bg_fill = SURFACE_3();
     style.visuals.widgets.inactive.bg_stroke = hairline_stroke();
     style.visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_SOFT());
-    style.visuals.widgets.hovered.bg_fill = SURFACE_3();
-    style.visuals.widgets.hovered.weak_bg_fill = SURFACE_3();
+    style.visuals.widgets.hovered.bg_fill = HOVER();
+    style.visuals.widgets.hovered.weak_bg_fill = HOVER();
     style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, soft_accent());
     style.visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, TEXT());
     style.visuals.widgets.active.bg_fill = SURFACE_3();
@@ -327,36 +404,38 @@ pub(crate) fn configure_style(ctx: &egui::Context) {
         &mut style.visuals.widgets.hovered,
         &mut style.visuals.widgets.active,
     ] {
-        visuals.corner_radius = egui::CornerRadius::same(7);
+        visuals.corner_radius = egui::CornerRadius::same(RADIUS_CONTROL);
     }
-    style.spacing.item_spacing = egui::vec2(10.0, 9.0);
-    style.spacing.button_padding = egui::vec2(12.0, 7.0);
-    // Design v2 §B5: 30 -> CONTROL_H (28, the macOS HIG minimum target).
+    style.spacing.item_spacing = egui::vec2(SPACE_3, SPACE_3);
+    style.spacing.button_padding = egui::vec2(SPACE_3, SPACE_2);
     style.spacing.interact_size = egui::vec2(36.0, CONTROL_H);
     style.spacing.window_margin = egui::Margin::same(0);
+    // La escala vive aquí también para los widgets de egui (ComboBox,
+    // TextEdit): cuerpo 13, botón 13, monoespaciada 13 (el registro ya no
+    // se queda en 12: la escala aprobada no tiene ese peldaño).
     style.text_styles.insert(
         egui::TextStyle::Body,
-        egui::FontId::new(13.0, egui::FontFamily::Proportional),
+        egui::FontId::new(TYPE_SMALL, egui::FontFamily::Proportional),
     );
     style.text_styles.insert(
         egui::TextStyle::Button,
-        egui::FontId::new(13.0, egui::FontFamily::Proportional),
+        egui::FontId::new(TYPE_SMALL, egui::FontFamily::Proportional),
     );
     style.text_styles.insert(
         egui::TextStyle::Monospace,
-        egui::FontId::new(12.0, egui::FontFamily::Monospace),
+        egui::FontId::new(TYPE_SMALL, egui::FontFamily::Monospace),
     );
     ctx.set_global_style(style);
 }
 
 /// Dark and light hairlines aren't a simple alpha swap on the same base —
-/// README §Apariencia gives light its own value (rgba(0,0,0,.09), ≈ alpha
-/// 23), distinct from dark's rgba(255,255,255,.07) (`HAIRLINE_ALPHA` = 18)
-/// — hence a full per-theme match instead of reusing `veil`.
+/// the proposal gives light its own value (rgba(0,0,0,.10) ≈ alpha 26),
+/// distinct from dark's rgba(255,255,255,.09) (`HAIRLINE_ALPHA` = 23) —
+/// hence a full per-theme match instead of reusing `veil`.
 pub(crate) fn hairline_color() -> Color32 {
     match current_theme() {
         Theme::Dark => Color32::from_rgba_unmultiplied(255, 255, 255, HAIRLINE_ALPHA),
-        Theme::Light => Color32::from_rgba_unmultiplied(0, 0, 0, 23),
+        Theme::Light => Color32::from_rgba_unmultiplied(0, 0, 0, 26),
     }
 }
 
@@ -372,7 +451,6 @@ pub(crate) fn tint(color: Color32, alpha: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
 }
 
-#[cfg(test)]
 pub(crate) fn veil(alpha: u8) -> Color32 {
     let base = match current_theme() {
         Theme::Dark => Color32::WHITE,
@@ -386,22 +464,6 @@ pub(crate) fn hairline(ui: &mut egui::Ui) {
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
     ui.painter()
         .line_segment([rect.left_center(), rect.right_center()], hairline_stroke());
-}
-
-/// Outlined check-in-circle used for the "complete" job state.
-pub(crate) fn draw_check_circle(painter: &egui::Painter, rect: egui::Rect, color: Color32) {
-    let c = rect.center();
-    let radius = (rect.width().min(rect.height()) / 2.0) - 1.0;
-    let stroke = Stroke::new(2.0_f32, color);
-    painter.circle_stroke(c, radius, stroke);
-    painter.add(egui::Shape::line(
-        vec![
-            egui::pos2(c.x - radius * 0.42, c.y + radius * 0.04),
-            egui::pos2(c.x - radius * 0.08, c.y + radius * 0.38),
-            egui::pos2(c.x + radius * 0.45, c.y - radius * 0.34),
-        ],
-        stroke,
-    ));
 }
 
 /// macOS pop-up-button double-chevron (up + down carets stacked), ~11x16 at
@@ -433,32 +495,19 @@ pub(crate) fn draw_dual_chevron(painter: &egui::Painter, rect: egui::Rect) {
     ));
 }
 
-/// Standard panel chrome: SURFACE_1() fill, hairline border, 16px radius (design
-/// v3 §Radios, guideline 08: nod to macOS Tahoe's more generous, continuous
-/// corners — the one Tahoe trait that is 100% flat-fill, no material).
-/// All three columns' top-level panels use this.
-pub(crate) fn panel_frame() -> egui::Frame {
-    egui::Frame::new()
-        .fill(SURFACE_1())
-        .stroke(hairline_stroke())
-        .corner_radius(egui::CornerRadius::same(16))
-        .inner_margin(egui::Margin::same(SPACE_4 as i8))
-}
-
-/// Nested/recessed row inside a panel (volume cards, destination cards):
-/// SURFACE_2(), no border, 12px radius (design v3 §Radios, was 10). Design v2
-/// §B2: padding is a uniform 12 now (was 12/11 — an orphan vertical value
-/// with no role in the 8pt grid).
+/// Campo/formulario hundido dentro de una tarjeta: ctl, radio 8, sin borde
+/// (`.in` del dibujo).
 pub(crate) fn nested_frame() -> egui::Frame {
     egui::Frame::new()
-        .fill(SURFACE_2())
-        .corner_radius(egui::CornerRadius::same(12))
+        .fill(SURFACE_3())
+        .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL))
         .inner_margin(egui::Margin::same(12))
 }
 
+/// Cabecera y pie: barra propia (BAR), sin borde, margen horizontal 24. El
+/// hairline de la junta lo pinta quien usa el marco.
 pub(crate) fn panel_frame_header() -> egui::Frame {
     egui::Frame::new()
-        .fill(SURFACE_1())
-        .stroke(hairline_stroke())
+        .fill(BAR())
         .inner_margin(egui::Margin::symmetric(SPACE_5 as i8, 0))
 }

@@ -1,6 +1,6 @@
 [package]
 name = "onset_offload"
-version = "0.1.1"
+version = "0.1.6"
 edition = "2021"
 description = "Verified camera-card offload, reports and proxies for film sets"
 license = "Apache-2.0"
@@ -12,9 +12,9 @@ name = "onset-offload"
 path = "src/main.rs"
 
 [features]
-default = ["cloud"]
-# `cloud` adds the in-app download of whisper models (TLS needs a C toolchain).
-cloud = ["dep:ureq"]
+default = ["model-download"]
+# `model-download` adds the in-app download of whisper models (TLS needs a C toolchain).
+model-download = ["dep:ureq"]
 # `gui` adds the Rust-native egui desktop window. Off by default so the engine,
 # the test suite and the Windows build stay lean; the macOS app is built with
 # --features gui.

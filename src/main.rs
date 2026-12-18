@@ -31,7 +31,7 @@ enum Command {
         #[command(subcommand)]
         command: WorkflowCommand,
     },
-    /// Verified offload Plan B
+    /// Verified local offload
     Offload {
         #[command(subcommand)]
         command: OffloadCommand,

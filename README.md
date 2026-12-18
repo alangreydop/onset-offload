@@ -8,7 +8,7 @@
 
 Until somebody copies it, the camera card is the only copy of the day's work. Onset Offload copies it to two drives, checks that both copies match the card, and leaves the paperwork the edit needs.
 
-It is a desktop app and a command line tool, written in Rust. It needs no account, and it only goes online if you ask it to download a speech model for transcripts. It is free under the Apache 2.0 license.
+It is a desktop app and a command line tool, written in Rust. It needs no account, and it works offline. Speech model downloads and notification webhooks are optional. It is free under the Apache 2.0 license.
 
 [Install](#install) · [Use it](#use-it) · [What it checks](#what-it-checks) · [Project status](#project-status) · [Contribute](CONTRIBUTING.md)
 
@@ -63,7 +63,10 @@ Open the app:
 ONSET_LANG=en ./target/release/onset-offload app
 ```
 
-Pick the card, pick one or two drives, and press **Ingest & verify**.
+1. Check the date, camera and roll in **Day**. In smaller windows, open the panel from the header.
+2. Click **Original media** to choose the card, then **Primary copy** to choose the destination drive. For a second copy, assign another physical drive to **Safety copy**. You can also drag each device into place.
+3. Confirm the camera, roll and destination drives in the footer. Review folders in **Copy plan**. Click **Offload and verify**. During an offload, **Stop** asks for confirmation.
+4. If the offload fails, keep the card and open **See log**. Once verified, check the handoff requirements before holding the release control. Only the DIT can authorize formatting.
 
 The same job from a terminal:
 
@@ -92,7 +95,7 @@ The app speaks Spanish and English. Spanish is the default, and some terminal me
 
 ## Project status
 
-Version 0.1.1. Development started before this repository; the earlier history stays private because it names real productions. See the [changelog](CHANGELOG.md).
+Version 0.1.6. Development started before this repository; the earlier history stays private because it names real productions. See the [changelog](CHANGELOG.md).
 
 - The author uses the app on real shoots. **The copy engine was rewritten for this public release and has not been on a shoot yet.** Until it has, keep a second way of checking your copies.
 - Developed and tested on macOS. There is code for Windows and Linux, but this release has not been tested there.

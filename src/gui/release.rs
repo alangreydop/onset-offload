@@ -1,7 +1,12 @@
 //! Card Release Gate — the safety core in one reviewable file: the
-//! cached checklist re-check, the readiness predicates, the release
-//! action, and the header control + full-width safety strip that
-//! surface it. The gate NEVER clears while faltas or avisos remain.
+//! cached checklist re-check, the readiness predicates and the release
+//! action. The gate NEVER clears while faltas or avisos remain.
+//!
+//! Rediseño 2026-12 (`docs/decisions/0004-ui-redesign.md`): el control de
+//! cabecera y la franja de seguridad desaparecieron; el titular de estado
+//! lleva el hold de liberación (`headline_extra` en `panels.rs`) y la
+//! pastilla de protegida. Las condiciones no cambian: `release_ready` y
+//! `release_card` siguen siendo la única puerta.
 
 use super::*;
 
@@ -67,104 +72,5 @@ impl NativeApp {
         self.released = true;
         self.set_status(StatusTone::Ok, tr("gate.released_status"));
         self.append_log_line(tr("gate.released_log"));
-    }
-
-    /// Header-right gate control: bloqueado (fail pill) / listo (ok button,
-    /// held to confirm) / liberado (neutral pill). The full-width safety strip below
-    /// the header carries the matching explanatory sentence.
-    pub(crate) fn gate_control(&mut self, ui: &mut egui::Ui) {
-        if self.released {
-            egui::Frame::new()
-                .fill(SURFACE_3())
-                .corner_radius(egui::CornerRadius::same(255))
-                .inner_margin(egui::Margin::symmetric(14, 7))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let (icon, _) =
-                            ui.allocate_exact_size(egui::vec2(13.0, 13.0), egui::Sense::hover());
-                        draw_app_icon(ui.painter(), icon, AppIcon::Verify, OK());
-                        ui.add_space(4.0);
-                        ui.label(sf_text(
-                            tr("gate.released_pill"),
-                            13.0,
-                            WEIGHT_SEMIBOLD,
-                            TEXT_SOFT(),
-                        ));
-                    });
-                });
-            return;
-        }
-        let ready = self.release_ready();
-        if ready {
-            // Design v2: the release button is 13/700, distinct from every
-            // other secondary button's 600 — the single most safety-
-            // critical action in the app earns the heaviest available weight.
-            // Held, not clicked: the next thing that happens to a released
-            // card is that someone formats it.
-            if hold_button(
-                ui,
-                "release_card",
-                tr("gate.release_button"),
-                OK(),
-                Color32::from_rgb(0x04, 0x21, 0x0d),
-                150.0,
-            ) {
-                self.release_card();
-            }
-        } else {
-            egui::Frame::new()
-                .fill(SURFACE_3())
-                .corner_radius(egui::CornerRadius::same(255))
-                .inner_margin(egui::Margin::symmetric(14, 7))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let (lock, _) =
-                            ui.allocate_exact_size(egui::vec2(13.0, 14.0), egui::Sense::hover());
-                        draw_app_icon(ui.painter(), lock, AppIcon::Lock, ACCENT());
-                        ui.label(sf_text(
-                            tr("gate.locked_pill"),
-                            13.0,
-                            WEIGHT_SEMIBOLD,
-                            TEXT_SOFT(),
-                        ));
-                    });
-                })
-                .response
-                .on_hover_text(tr("gate.locked_help"));
-        }
-    }
-
-    /// Full-width Card Release Gate safety strip. Present until liberated;
-    /// disappears afterwards (the header pill still confirms the release).
-    /// Design v3 (README §Casing, corrected from guideline 07 §A5/§B4): the
-    /// "Card Release Gate" prefix is Title Case, not uppercase+tracked — the
-    /// uppercase treatment was the earlier (wrong) reading of Apple's own
-    /// convention, corrected after cross-checking real screenshots. Still
-    /// two typographic tiers (11/700 prefix, 12/500 message) separating the
-    /// WHAT (this is the gate) from the WHY, baseline-aligned, 10px gap.
-    pub(crate) fn gate_strip(&self, ui: &mut egui::Ui) {
-        if self.released {
-            return;
-        }
-        let ready = self.release_ready();
-        let (color, message) = if ready {
-            (OK(), tr("gate.strip_ready"))
-        } else {
-            (ACCENT(), tr("gate.strip_not_ready"))
-        };
-        egui::Frame::new()
-            .fill(tint(color, 20))
-            .stroke(Stroke::new(1.0_f32, tint(color, 51)))
-            .inner_margin(egui::Margin::symmetric(20, 8))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.vertical_centered(|ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(sf_text(tr("gate.strip_prefix"), 12.0, WEIGHT_BOLD, color));
-                        ui.add_space(10.0);
-                        ui.label(sf_text(message, 12.0, WEIGHT_MEDIUM, color));
-                    });
-                });
-            });
     }
 }

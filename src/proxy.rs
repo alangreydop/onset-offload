@@ -577,7 +577,7 @@ fn generate_profile(
     let mut ok = 0;
     let hardware = videotoolbox_available(ffmpeg);
     for (group, proxy_path) in groups.iter().zip(output_paths) {
-        // R7 (SDD_SUBIDAS_PROXIES_JORNADAS): a clip that cannot be read (an
+        // a clip that cannot be read (an
         // interrupted recording with no `moov` atom, 2026-09-21) is recorded
         // as an error and the rest of the roll still gets its proxies.
         let clip = match probe_group(ffprobe, group) {
@@ -809,7 +809,7 @@ mod tests {
         }
     }
 
-    // --- timecode conversion (SDD_SUBIDAS_PROXIES_JORNADAS R5) --------------
+    // --- timecode conversion --------------
     // A 100 fps DJI Action 5 clip starting at 16:27:03:44 must give a 25 fps
     // proxy starting at 16:27:03:11. Passed through verbatim, ffmpeg reads
     // frame 44 at 25 fps as +1 s 19 f → 16:27:04:19 (≈0,8 s off).

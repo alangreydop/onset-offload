@@ -76,6 +76,25 @@ fn free_fn_body<'a>(gui: &'a str, needle: &str) -> &'a str {
 }
 
 #[test]
+fn custom_controls_register_accessible_names_and_draw_focus() {
+    // Rediseño 2026-12 (spec 0004, req. 10): los controles propios de
+    // widgets.rs no son widgets de egui, así que ni el orden de foco ni el
+    // nombre de VoiceOver vienen solos: cada uno los registra a mano.
+    let gui = gui_source();
+    for needle in ["fn switch_toggle(", "fn collapsible_header_row("] {
+        let body = free_fn_body(&gui, needle);
+        assert!(
+            body.contains("widget_info"),
+            "{needle} debe registrar un nombre accesible (widget_info)"
+        );
+        assert!(
+            body.contains("has_focus"),
+            "{needle} debe pintar un anillo de foco visible"
+        );
+    }
+}
+
+#[test]
 fn app_host_no_longer_uses_webview_or_html_transport() {
     let gui = gui_source();
     for forbidden in [
@@ -92,34 +111,6 @@ fn app_host_no_longer_uses_webview_or_html_transport() {
             "native app host still references {forbidden}"
         );
     }
-}
-
-/// Crash regression (2026-07-07: "un botón cierra la
-/// app"): with 3+ volume cards each rendering the identical widget sequence
-/// (an eject button placed via `ui.put`, a name-label `scope_builder`, a
-/// TextEdit) with no per-card ID salt, egui auto-generates colliding widget
-/// IDs across cards. That corrupts egui's cross-frame widget-rect cache and
-/// surfaces later as a panic in `egui::hit_test::hit_test`
-/// (`Option::unwrap()` on `None`) on an unrelated click anywhere in the
-/// app — reproduced live by clicking a button in the Acciones grid,
-/// nowhere near the Volúmenes column. `role_segmented_control` already
-/// guards itself this same way (`ui.push_id(("role", path), ...)`); this
-/// pin locks the same guard onto `volume_card` as a whole, so the identity
-/// and path rows (added in v3.6a) can never lose it silently.
-#[test]
-fn volume_card_salts_its_widget_ids_per_card_to_avoid_a_cross_card_hit_test_panic() {
-    let gui = gui_source();
-    let body = method_body(&gui, "fn volume_card(&mut self, ui: &mut egui::Ui");
-    // The literal call, not just the substring "push_id" — the doc comment
-    // above it also mentions `push_id` in prose (citing
-    // `role_segmented_control`'s own guard), which would otherwise make this
-    // pin pass even with the real guard deleted.
-    assert!(
-        body.contains(r#"push_id(("volume_card""#),
-        "volume_card must salt its widget IDs by a per-volume key (e.g. path) — \
-         without it, 2+ mounted volumes collide on auto-generated egui IDs and can \
-         crash the app on an unrelated later click:\n{body}"
-    );
 }
 
 /// Same crash class, same audit pass (2026-07-07): a `for` loop that
@@ -149,77 +140,6 @@ fn review_rows_and_queue_rows_salt_their_widget_ids_per_row() {
     );
 }
 
-/// A THIRD, distinct mechanism for the exact same crash (2026-07-07): the
-/// ID-collision fix above didn't fully stop the reported
-/// crash, because the real trigger was separate — an unguarded width/size
-/// subtraction (e.g. `available_width() - N`) going negative on a narrow or
-/// mid-resize frame, producing a degenerate (negative-width or NaN) rect.
-/// Reading `egui-0.34.3/src/hit_test.rs` directly explains why this is the
-/// SAME panic signature as the ID-collision bug: `hit_test` provisionally
-/// picks a widget as `closest_hit` using LOCAL-space distance (lines
-/// ~60-80), then a LATER pass (line 91) drops any widget whose rect is
-/// negative or NaN from the `close` list that `closest_hit` is later
-/// compared against — so a degenerate rect doesn't fail at its source, it
-/// corrupts hit-testing on a LATER frame/click, anywhere in the app. Found
-/// by auditing every `available_width() - `/`.width() - ` computation in
-/// `gui/` for a missing `.max(...)` clamp — six instances, one of them
-/// (`actions_panel`'s `col_width`) in the exact panel the action buttons live
-/// in. `.max(...)` must wrap the FULL expression, not an intermediate term
-/// (a `.max(1.0) - 2.0` still goes negative — the bug `segmented_control`
-/// itself had before this fix).
-#[test]
-fn manual_rect_widths_are_clamped_against_negative_size_on_a_narrow_frame() {
-    let gui = gui_source();
-
-    let identity_body = free_fn_body(&gui, "fn volume_identity_row(");
-    assert!(
-        identity_body.contains("(cap_rect.left() - 10.0).max(rect.left() + 18.0 + 20.0)"),
-        "volume_identity_row's name_rect must clamp its right edge so it can never \
-         cross below its left edge (min.x > max.x is a degenerate/negative rect):\n{identity_body}"
-    );
-
-    let role_body = free_fn_body(&gui, "pub(crate) fn role_segmented_control(");
-    assert!(
-        role_body.contains("((inner.width() - gap * (n - 1.0)) / n).max(1.0)"),
-        "role_segmented_control's seg_w must be clamped — it feeds ui.interact() \
-         directly, the most exposed of the six instances:\n{role_body}"
-    );
-
-    let seg_body = free_fn_body(&gui, "pub(crate) fn segmented_control(");
-    assert!(
-        seg_body.contains("(ui.available_width() / options.len() as f32 - 2.0).max(1.0)"),
-        "segmented_control's seg_width must clamp the FULL expression, not just an \
-         intermediate term — clamping before the final subtraction can still let \
-         the result go negative:\n{seg_body}"
-    );
-
-    let actions_body = method_body(
-        &gui,
-        "pub(crate) fn actions_panel(&mut self, ui: &mut egui::Ui)",
-    );
-    assert!(
-        actions_body.contains("((ui.available_width() - 7.0) / 2.0).max(1.0)"),
-        "actions_panel's col_width must be clamped — this is the exact panel \
-         the action buttons render in:\n{actions_body}"
-    );
-
-    let wizard_body = method_body(&gui, "pub(crate) fn project_advanced_editor(&mut self");
-    assert!(
-        wizard_body.contains("(ui.available_width() - 90.0).max(60.0)"),
-        "the dailies-LUT field's desired_width must be clamped:\n{wizard_body}"
-    );
-
-    let journal_body = method_body(
-        &gui,
-        "pub(crate) fn journal_panel(&mut self, ui: &mut egui::Ui)",
-    );
-    assert!(
-        journal_body.contains("((ui.available_width() - 8.0) / 2.0).max(1.0)"),
-        "the Guardar Config / Guardar como Preset button pair's half-width \
-         must be clamped:\n{journal_body}"
-    );
-}
-
 #[test]
 fn native_visible_controls_have_no_license_or_manual_refresh_surface() {
     let text = visible_control_labels().join("\n");
@@ -233,57 +153,6 @@ fn native_visible_controls_have_no_license_or_manual_refresh_surface() {
         !text.contains("Guardar\n"),
         "native controls should not reintroduce the removed actions-card save button"
     );
-}
-
-#[test]
-fn native_host_uses_the_consola_redesign_visual_system() {
-    // "Consola" design: 3-column operations
-    // console (Volúmenes / Operación / Jornada), header readout + gate
-    // control, full-width safety strip, job card, engine log.
-    // most of these captions moved behind tr() - their anti-drift
-    // guard moved to the ES table pin below.
-    let gui = gui_source();
-    for expected in [
-        "onset-offload-native-consola-redesign-2026-07",
-        "[1440.0, 900.0]",
-        "0x00, 0x00, 0x00",
-        "Auto",
-        "fn preset_prompt_row",
-        "save_user_preset",
-        "fn volume_card",
-        "fn hero_button",
-        "fn gate_strip",
-        "fn job_card",
-        "fn identity_form",
-        "fn switches_panel",
-        "fn actions_panel",
-        "fn role_segmented_control",
-    ] {
-        assert!(
-            gui.contains(expected),
-            "consola visual system missing {expected}"
-        );
-    }
-    for (key, expected) in [
-        ("panel.volumes", "Medios y almacenamiento"),
-        ("plan.title", "Plan de Ingesta"),
-        ("log.title", "Log del Motor"),
-        ("panel.journal", "Jornada"),
-        ("group.verificacion", "Verificación"),
-        ("group.ingesta", "Ingesta"),
-        ("group.dailies", "Dailies"),
-        ("journal.save_as_preset_button", "Guardar como Preset…"),
-        ("switch.keep_root_order", "Mantener orden de discos"),
-        ("gate.locked_pill", "Tarjeta protegida"),
-        ("gate.release_button", "Mantén Pulsado para Liberar"),
-        ("gate.released_pill", "Tarjeta liberada"),
-    ] {
-        assert_eq!(
-            ES.get(key).copied(),
-            Some(expected),
-            "consola ES table drift on {key}"
-        );
-    }
 }
 
 #[test]
@@ -378,8 +247,8 @@ fn native_host_exposes_serial_queue_controls() {
         "serial queue UI missing fn queue_panel"
     );
     for (key, expected) in [
-        ("hero.enqueue", "Encolar Ingesta"),
-        ("queue.title", "En Cola"),
+        ("hero.enqueue", "Añadir a la cola"),
+        ("queue.title", "En cola"),
     ] {
         assert_eq!(
             ES.get(key).copied(),
@@ -493,14 +362,14 @@ fn apple_typography_loads_from_system_never_bundled() {
 fn native_action_model_preserves_existing_engine_actions() {
     let labels = required_action_labels();
     for needed in [
-        "Preflight",
-        "Siguiente Roll",
-        "Revisar Plan",
-        "Ingestar y verificar",
-        "Crear Proxys",
-        "Preparar Sync Jornada",
-        "Transcribir Sonido",
-        "Release Check",
+        "Comprobar equipo",
+        "Siguiente roll",
+        "Revisar plan",
+        "Volcar y verificar",
+        "Crear proxies",
+        "Preparar sincronización",
+        "Transcribir sonido",
+        "Revisar entrega",
     ] {
         assert!(labels.contains(&needed), "missing native action: {needed}");
     }
@@ -540,14 +409,14 @@ fn native_action_model_preserves_existing_engine_actions() {
 #[test]
 fn native_action_labels_match_es_table() {
     for (key, expected) in [
-        ("action.doctor", "Preflight"),
-        ("action.next_roll", "Siguiente Roll"),
-        ("action.plan", "Revisar Plan"),
-        ("action.ingest", "Ingestar y verificar"),
-        ("action.make_proxies", "Crear Proxys"),
-        ("action.day_sync_prep", "Preparar Sync Jornada"),
-        ("action.transcribe_sound", "Transcribir Sonido"),
-        ("action.release_check", "Release Check"),
+        ("action.doctor", "Comprobar equipo"),
+        ("action.next_roll", "Siguiente roll"),
+        ("action.plan", "Revisar plan"),
+        ("action.ingest", "Volcar y verificar"),
+        ("action.make_proxies", "Crear proxies"),
+        ("action.day_sync_prep", "Preparar sincronización"),
+        ("action.transcribe_sound", "Transcribir sonido"),
+        ("action.release_check", "Revisar entrega"),
     ] {
         assert_eq!(
             ES.get(key).copied(),
@@ -564,7 +433,7 @@ fn native_action_labels_match_es_table() {
 fn actions_panel_grid_captions_match_es_table() {
     assert_eq!(
         ES.get("action.day_sync_prep.grid").copied(),
-        Some("Sync Jornada")
+        Some("Sincronizar jornada")
     );
     let gui = gui_source();
     assert!(
@@ -600,12 +469,12 @@ fn operation_column_and_status_machinery_match_es_table() {
             "hero.single_destination_copy",
             "Copia + verificación en el destino principal",
         ),
-        ("hero.enqueue", "Encolar Ingesta"),
-        ("hero.ingest_next_roll", "Ingestar Siguiente Roll"),
+        ("hero.enqueue", "Añadir a la cola"),
+        ("hero.ingest_next_roll", "Volcar siguiente roll"),
         ("hero.queue_after_current", "Se copiará tras terminar la cola ({queued} en espera)"),
         ("hero.queue_after_job", "Se copiará al terminar el job actual"),
         ("hero.retry_hint", "El volcado no terminó bien. No formatees la tarjeta."),
-        ("hero.retry_ingest", "Reintentar Ingesta"),
+        ("hero.retry_ingest", "Reintentar Volcado"),
         ("hero.verified_on_two", "Verificado en 2 destinos"),
         ("hero.verified_on_one", "Verificado en 1 destino"),
         ("job.status_done", "Trabajo terminado"),
@@ -618,7 +487,7 @@ fn operation_column_and_status_machinery_match_es_table() {
         ("log.earlier_lines", "… {count} líneas anteriores"),
         (
             "log.empty",
-            "Sin actividad todavía. Asigna volúmenes y pulsa Ingestar para iniciar la copia verificada.",
+            "Sin actividad todavía. Asigna los discos y pulsa «Volcar y verificar» para iniciar la copia verificada.",
         ),
         ("log.line_count", "{count} líneas"),
         ("log.title", "Log del Motor"),
@@ -641,16 +510,16 @@ fn operation_column_and_status_machinery_match_es_table() {
             "⚠ La configuración cambió — recalcula el plan antes de copiar.",
         ),
         ("plan.subtitle", "derivado de identidad + volúmenes"),
-        ("plan.title", "Plan de Ingesta"),
+        ("plan.title", "Plan de copia"),
         ("plan.write_speed", "· {speed} MB/s escritura"),
         ("progress.assign_source_and_primary", "Asigna fuente y primario"),
         ("progress.awaiting_confirmation", "En espera de confirmación"),
         ("progress.check_log_before_retry", "Revisa el error en el log antes de reintentar"),
         ("progress.copying_verifying", "Copiando + verificando · lectura única de tarjeta"),
         ("progress.dual_destination_verified", "Doble destino verificado"),
-        ("queue.cancel_hover", "Cancelar esta ingesta en cola"),
-        ("queue.cancelled", "Ingesta en cola cancelada"),
-        ("queue.title", "En Cola"),
+        ("queue.cancel_hover", "Cancelar este volcado en cola"),
+        ("queue.cancelled", "Volcado en cola cancelado"),
+        ("queue.title", "En cola"),
         ("review.applied", "Revisión aplicada al reporte"),
         ("review.apply_button", "Aplicar al Reporte"),
         ("review.apply_failed", "Aplicar revisión al reporte falló"),
@@ -669,9 +538,9 @@ fn operation_column_and_status_machinery_match_es_table() {
         ("status.copying_pct", "Copiando · {pct}%"),
         ("status.fail_short", "FALLO"),
         ("status.failed_suffix", "fallo"),
-        ("status.ingest_cancelled", "Ingesta cancelada"),
-        ("status.ingest_launched", "Ingesta lanzada: {job_id}"),
-        ("status.ingest_queued", "Ingesta encolada (posición {position})"),
+        ("status.ingest_cancelled", "Volcado cancelado"),
+        ("status.ingest_launched", "Volcado lanzado: {job_id}"),
+        ("status.ingest_queued", "Volcado en cola (posición {position})"),
         ("status.launched_suffix", "lanzado: {job_id}"),
         ("status.no_route", "Sin ruta"),
         ("status.ok_suffix", "OK"),
@@ -716,21 +585,21 @@ fn operation_column_and_status_machinery_match_es_table() {
 #[test]
 fn journal_column_and_wizard_match_es_table() {
     for (key, expected) in [
-        ("action.reset_session", "Reiniciar Sesión"),
+        ("action.reset_session", "Reiniciar sesión"),
         ("dialog.cancel", "Cancelar"),
         (
             "dialog.close_with_job_running",
-            "Hay un trabajo en curso (copia, transcripcion o subida).\nCerrar la app lo cancelara a medias.\n\nCerrar igualmente?",
+            "Hay un trabajo en curso (copia, transcripción o generación de proxies).\nCerrar la app lo cancelará a medias.\n\nCerrar igualmente?",
         ),
         ("group.dailies", "Dailies"),
-        ("group.ingesta", "Ingesta"),
+        ("group.ingesta", "Volcado"),
         ("group.verificacion", "Verificación"),
         ("identity.camera_eyebrow", "Cámara"),
         ("identity.camera_status", "Cámara · {camera}"),
         ("identity.date", "Fecha"),
         ("identity.day", "Día"),
         ("identity.episode", "Episodio"),
-        ("identity.media_kind", "Tipo de Media"),
+        ("identity.media_kind", "Tipo de medio"),
         ("identity.media_kind_camera", "Cámara"),
         ("identity.media_kind_sound", "Sonido"),
         ("identity.no_camera", "— sin cámara —"),
@@ -743,8 +612,8 @@ fn journal_column_and_wizard_match_es_table() {
         ("journal.preset_name_hint", "Nombre del Preset"),
         ("journal.preset_save_failed", "Preset NO guardado: {err}"),
         ("journal.preset_saved", "Preset guardado · {label}"),
-        ("journal.save_as_preset_button", "Guardar como Preset…"),
-        ("journal.save_config_button", "Guardar Config"),
+        ("journal.save_as_preset_button", "Crear preset…"),
+        ("journal.save_config_button", "Guardar"),
         ("panel.journal", "Jornada"),
         ("status.config_changed", "Config · {label}"),
         ("status.config_saved", "Configuración guardada"),
@@ -752,12 +621,12 @@ fn journal_column_and_wizard_match_es_table() {
         ("status.project_save_failed", "Proyecto NO guardado: {err}"),
         ("status.project_saved", "Proyecto guardado"),
         ("switch.asc_mhl", "ASC MHL"),
-        ("switch.copy_plan_b", "Plan B (copia verificada)"),
-        ("switch.force", "Rehacer reportes y proxies"),
+        ("switch.copy_plan_b", "Copia verificada"),
+        ("switch.force", "Rehacer informes y proxies"),
         ("switch.keep_root_order", "Mantener orden de discos"),
         ("switch.make_proxies", "Proxies"),
         ("switch.notify_on", "Avisar al terminar"),
-        ("switch.pdf_report", "Reporte PDF"),
+        ("switch.pdf_report", "Informe PDF"),
         ("switch.webhook_label", "Webhook de Avisos"),
         ("wizard.advanced_edit", "Edición Avanzada"),
         ("wizard.burn_clipname_checkbox", "Quemar nombre de clip en imagen"),
@@ -809,8 +678,8 @@ fn gate_strings_match_es_table() {
             "Tarjeta liberada por el operador · sigue el procedimiento DIT",
         ),
         ("gate.released_pill", "Tarjeta liberada"),
-        ("gate.release_button", "Mantén Pulsado para Liberar"),
-        ("gate.locked_pill", "Tarjeta protegida"),
+        ("gate.release_button", "Mantén para liberar"),
+        ("gate.locked_pill", "Liberación pendiente"),
         (
             "gate.locked_help",
             "El candado se abre tras verificar la copia principal, el backup si está asignado, MHL, reporte y sonido. El procedimiento DIT sigue siendo obligatorio.",
@@ -826,11 +695,11 @@ fn gate_strings_match_es_table() {
         ),
         (
             "gate.strip_not_ready",
-            "Tarjeta protegida durante la ingesta. No la formatees: completa la copia principal, el backup si está asignado, MHL, reporte y sonido.",
+            "No formatees la tarjeta. Revisa las copias, el MHL, el reporte y el sonido antes de liberarla.",
         ),
         (
             "dialog.confirm_ingest",
-            "No formatees la tarjeta hasta completar el Card Release Gate.\n\nIngestar esta tarjeta con el flujo propio?",
+            "No formatees la tarjeta hasta completar el Card Release Gate.\n\nVolcar esta tarjeta con el flujo propio?",
         ),
     ] {
         assert_eq!(ES.get(key).copied(), Some(expected), "gate ES table drift on {key}");
@@ -2269,44 +2138,6 @@ fn native_host_applies_language_at_startup() {
     );
 }
 
-/// The disk board remains the fixed primary surface; only the secondary
-/// workbench stacks at narrow widths and its scroll area is explicitly
-/// height-bounded so resize frames cannot collapse to a black viewport.
-#[test]
-fn disk_board_workbench_is_height_bounded_and_responsive() {
-    let gui = gui_source();
-    let body = method_body(&gui, "pub(crate) fn body(&mut self, ui: &mut egui::Ui)");
-    assert!(
-        body.contains(
-            "let lower_height = (ui.clip_rect().height() - BODY_BOTTOM_MARGIN).clamp(240.0, 720.0)"
-        ) && body.contains("self.lower_workbench(ui, lower_height)"),
-        "secondary workbench must receive an explicit bounded viewport:\n{body}"
-    );
-    let workbench = method_body(
-        &gui,
-        "pub(crate) fn lower_workbench(&mut self, ui: &mut egui::Ui, height: f32)",
-    );
-    assert!(
-        workbench.contains("if width < 760.0") && workbench.contains(".max_height(work_height)"),
-        "narrow workbench must stack inside a bounded scroll area:\n{workbench}"
-    );
-    assert!(
-        workbench.contains("workbench_operation") && workbench.contains("workbench_journal"),
-        "wide workbench must keep separate resizable operation and journal surfaces:\n{workbench}"
-    );
-    assert!(
-        workbench.contains("column_resize_handle("),
-        "the operation and journal regions need a visible bounded resize handle:\n{workbench}"
-    );
-
-    let ui_method = method_body(&gui, "fn ui(&mut self, ui: &mut egui::Ui");
-    assert!(
-        ui_method.contains("egui::ScrollArea::vertical()")
-            && ui_method.contains("main_body_scroll"),
-        "the assignment board and lower workbench must remain reachable at 1024×700:\n{ui_method}"
-    );
-}
-
 #[test]
 fn install_image_loaders_called_once_at_app_init_not_per_frame() {
     // calling this inside the panel (per-frame) would be
@@ -2329,60 +2160,6 @@ fn install_image_loaders_called_once_at_app_init_not_per_frame() {
     );
 }
 
-/// feedback (2026-07-06): the 12-field "Edición avanzada" editor
-/// suffocated in the ~320-372px Jornada column (had to scroll 4+ screens to
-/// reach Guardar/Recargar), while Operación's Log del motor left a large
-/// unused area below it. The heavy editor now renders at the bottom of
-/// Operación instead; Jornada keeps only the compact Proyecto (perfil)
-/// summary next to the identity form it summarizes.
-#[test]
-fn project_advanced_editor_moved_out_of_the_narrow_journal_column() {
-    let gui = gui_source();
-    assert!(
-        gui.contains("fn project_advanced_editor(&mut self"),
-        "project_advanced_editor must exist as its own method"
-    );
-    assert!(
-        gui.contains("fn project_profile_summary(&mut self"),
-        "project_profile_summary must exist as its own method"
-    );
-
-    let operation_body = method_body(&gui, "fn operation_column(&mut self, ui: &mut egui::Ui");
-    assert!(
-        operation_body.contains("self.project_advanced_editor(ui)"),
-        "operation_column must render the advanced editor at its bottom:\n{operation_body}"
-    );
-
-    let journal_body = method_body(&gui, "fn journal_column(&mut self, ui: &mut egui::Ui) {");
-    assert!(
-        !journal_body.contains("project_advanced_editor"),
-        "journal_column must no longer render the advanced editor:\n{journal_body}"
-    );
-    assert!(
-        journal_body.contains("self.project_profile_summary(ui)"),
-        "journal_column must still render the compact profile summary:\n{journal_body}"
-    );
-}
-
-/// HIG-layout pass (2026-07-06), agreed against the Consola spec: the
-/// volumes panel "ocupa toda la columna" and the engine log is flex-grow.
-/// Dead black canvas under short columns was the visible symptom this pin
-/// keeps from regressing.
-#[test]
-fn columns_fill_their_viewport_per_the_consola_spec() {
-    let gui = gui_source();
-    let volumes_body = method_body(&gui, "fn volumes_panel(&mut self, ui: &mut egui::Ui");
-    assert!(
-        volumes_body.contains("set_min_height"),
-        "volumes panel must fill its column viewport:\n{volumes_body}"
-    );
-    let operation_body = method_body(&gui, "fn operation_column(&mut self, ui: &mut egui::Ui");
-    assert!(
-        operation_body.contains("log_fill_height("),
-        "the engine log must flex-grow inside the operation column:\n{operation_body}"
-    );
-}
-
 #[test]
 fn visible_control_labels_cannot_drift_from_the_real_ui() {
     // the label mirror in gui_model is only trustworthy if every
@@ -2396,271 +2173,6 @@ fn visible_control_labels_cannot_drift_from_the_real_ui() {
             "visible_control_labels drifted: '{label}' is not in the UI source"
         );
     }
-}
-
-/// guideline 09 §0 "regla de oro": every container in the Volumes render
-/// path with a non-uniform vertical rhythm must zero its own `item_spacing`
-/// — an absent zeroing line is the actual leak bug (v3.6a), and it's
-/// invisible to a pin that only checks the `add_space` numbers are right.
-/// One assertion per container, so a future edit that drops the line on
-/// just one of them fails here instead of shipping a silent regression.
-#[test]
-fn volumes_render_path_zeroes_item_spacing_in_every_non_uniform_container() {
-    let gui = gui_source();
-    const ZERO: &str = "ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);";
-    let panel_body = method_body(
-        &gui,
-        "pub(crate) fn volumes_panel(&mut self, ui: &mut egui::Ui, fill_h: f32)",
-    );
-    assert!(
-        panel_body.contains(ZERO),
-        "volumes_panel must zero item_spacing (10/10/8 rhythm is non-uniform):\n{panel_body}"
-    );
-    let card_body = method_body(
-        &gui,
-        "pub(crate) fn volume_card(&mut self, ui: &mut egui::Ui, loc: &Value)",
-    );
-    assert!(
-        card_body.contains(ZERO),
-        "volume_card must zero item_spacing (4/8/8 rhythm is non-uniform):\n{card_body}"
-    );
-}
-
-/// guideline 09 §3: the panel-level gaps, pinned by the exact numbers a
-/// checklist can be graded against — 10 between cards, 10 after the last
-/// one (or the empty state) leading into the divider, 10 again after it.
-/// Also pins the ABSENCE of the old, wrong 9/14 values so a partial revert
-/// doesn't silently pass.
-#[test]
-fn volumes_panel_uses_the_exact_10px_rhythm_not_the_old_9_14() {
-    let gui = gui_source();
-    let panel_body = method_body(
-        &gui,
-        "pub(crate) fn volumes_panel(&mut self, ui: &mut egui::Ui, fill_h: f32)",
-    );
-    assert!(
-        panel_body.contains("ui.add_space(10.0);"),
-        "expected the 10px rhythm (header->card, between cards, after last, after divider):\n{panel_body}"
-    );
-    assert!(
-        !panel_body.contains("add_space(9.0)") && !panel_body.contains("add_space(14.0)"),
-        "the old wrong 9px inter-card gap / 14px divider lead-in must be gone:\n{panel_body}"
-    );
-}
-
-/// guideline 09 §4: the card's own non-uniform rhythm (28|4|24|[4|13]|8|4|8|32
-/// = 132px total, 149px with the status note) — pinned as the literal
-/// sequence of gaps a checklist would grade line by line.
-#[test]
-fn volume_card_follows_the_exact_row_by_row_rhythm() {
-    let gui = gui_source();
-    let card_body = method_body(
-        &gui,
-        "pub(crate) fn volume_card(&mut self, ui: &mut egui::Ui, loc: &Value)",
-    );
-    for expected in [
-        "volume_identity_row(ui, name, loc, dot_color)",
-        "ui.add_space(4.0);",
-        "self.path_row(ui, path, project_path, locked);",
-        "volume_note_row(ui, tr(\"volumes.almost_full\"), WARN());",
-        "ui.add_space(8.0);",
-        "self.usage_bar(ui, path, used.unwrap_or(0.0), dot_color);",
-    ] {
-        assert!(
-            card_body.contains(expected),
-            "volume_card missing `{expected}` in its row sequence:\n{card_body}"
-        );
-    }
-}
-
-/// guideline 09 §4.1: identity row fixed at 28px, with the name/eject/
-/// capacity rects computed from real measurements (never the old hardcoded
-/// "130px" magic-number width guess that caused the reported
-/// misalignment/overlap).
-#[test]
-fn volume_identity_row_is_28px_with_measured_rects_not_a_magic_number() {
-    let gui = gui_source();
-    let body = free_fn_body(&gui, "fn volume_identity_row(");
-    assert!(
-        body.contains("egui::vec2(ui.available_width(), 28.0)"),
-        "identity row must be a fixed 28px height:\n{body}"
-    );
-    assert!(
-        body.contains("rect.left() + 4.0")
-            && body.contains("rect.left() + 18.0")
-            && body.contains("- 10.0"),
-        "dot at x=4, name at x=18, capacity 10px left of eject — the exact §4.1 offsets:\n{body}"
-    );
-    assert!(
-        !body.contains("130.0"),
-        "the old hardcoded '130px' name-width guess must be gone (measured rects replace it):\n{body}"
-    );
-}
-
-/// guideline 09 §4.2/§4.3: path row fixed at 24px with an 18px indent
-/// (aligned with the name above it) and a 6px gap to "Elegir…"; the status
-/// note is its own indented row, not squeezed under the capacity figure.
-#[test]
-fn volume_path_and_note_rows_are_indented_18px_with_the_right_heights() {
-    let gui = gui_source();
-    let path_body = method_body(
-        &gui,
-        "fn path_row(&mut self, ui: &mut egui::Ui, path: &str, project_path: &str, locked: bool)",
-    );
-    assert!(
-        path_body.contains("egui::vec2(ui.available_width(), 24.0)"),
-        "path row must be a fixed 24px height:\n{path_body}"
-    );
-    assert!(
-        path_body.contains("let indent = 18.0;") && path_body.contains("let gap = 6.0;"),
-        "path row must indent 18px and gap 6px to the \"Elegir…\" button:\n{path_body}"
-    );
-    let note_body = free_fn_body(&gui, "fn volume_note_row(");
-    assert!(
-        note_body.contains("ui.add_space(18.0);"),
-        "the status note row must share the 18px indent, not sit under capacity:\n{note_body}"
-    );
-}
-
-/// guideline 09 §4.5: role control outer 32px (`BUTTON_H`), 2px padding,
-/// 4 equal cells with an exact 2px gap, drawn with manual rects — never
-/// `ui.horizontal`, whose inherited `item_spacing` was the actual v3.6 bug
-/// (a 10/9 default leaking into what must be a 2px gap).
-#[test]
-fn role_segmented_control_uses_manual_rects_not_inherited_item_spacing() {
-    let gui = gui_source();
-    let body = free_fn_body(&gui, "pub(crate) fn role_segmented_control(");
-    assert!(
-        body.contains("egui::vec2(ui.available_width(), BUTTON_H)"),
-        "role control outer height must be the standard 32px control height:\n{body}"
-    );
-    assert!(
-        body.contains("outer.shrink(2.0)") && body.contains("let gap = 2.0;"),
-        "role control must use 2px padding and an explicit 2px inter-cell gap:\n{body}"
-    );
-    assert!(
-        !body.contains("ui.horizontal(|ui|"),
-        "role control must not use ui.horizontal (its inherited item_spacing is the v3.6 leak bug):\n{body}"
-    );
-}
-
-/// Tester feedback: preset selection leads the route instead of being buried
-/// in Jornada. The four explicit steps must remain in western reading order.
-#[test]
-fn preset_leads_the_explicit_left_to_right_ingest_route() {
-    let gui = gui_source();
-    let body = method_body(
-        &gui,
-        "pub(crate) fn workflow_route_panel(&mut self, ui: &mut egui::Ui)",
-    );
-    let preset = body.find("route.preset").expect("preset step missing");
-    let source = body.find("role.source").expect("source step missing");
-    let primary = body.find("role.primary").expect("primary step missing");
-    let backup = body.find("role.backup").expect("backup step missing");
-    assert!(
-        preset < source && source < primary && primary < backup,
-        "route is not left-to-right:\n{body}"
-    );
-}
-
-#[test]
-fn main_body_is_led_by_the_spatial_disk_board_not_the_retired_three_column_console() {
-    let gui = gui_source();
-    let body = method_body(&gui, "pub(crate) fn body(&mut self, ui: &mut egui::Ui)");
-    assert!(
-        body.contains("self.disk_assignment_board_panel(ui)"),
-        "the disk board must be the dominant first interaction:\n{body}"
-    );
-    assert!(
-        body.contains("self.lower_workbench(ui"),
-        "operation and journal must move into a secondary workbench:\n{body}"
-    );
-    assert!(
-        !body.contains("self.workflow_route_panel(ui)") && !body.contains("self.volumes_panel(ui"),
-        "the old route strip and role-button volume column must leave the main body:\n{body}"
-    );
-}
-
-#[test]
-fn primary_ingest_action_is_visible_inside_the_disk_assignment_board() {
-    let gui = gui_source();
-    let board = method_body(
-        &gui,
-        "pub(crate) fn disk_assignment_board_panel(&mut self, ui: &mut egui::Ui)",
-    );
-    let operation = method_body(&gui, "fn operation_column(&mut self, ui: &mut egui::Ui");
-    assert!(
-        board.contains("self.hero_section(ui)"),
-        "the primary ingest action must remain visible with media assignment:\n{board}"
-    );
-    assert!(
-        !operation.contains("self.hero_section(ui)"),
-        "the primary ingest action must not be buried in ingest details:\n{operation}"
-    );
-}
-
-#[test]
-fn disk_board_places_source_tray_and_destinations_in_reading_order() {
-    let gui = gui_source();
-    let body = method_body(
-        &gui,
-        "pub(crate) fn disk_assignment_board_panel(&mut self, ui: &mut egui::Ui)",
-    );
-    let source = body
-        .find("self.board_source_region")
-        .expect("source zone missing");
-    let tray = body
-        .find("self.unassigned_disk_tray")
-        .expect("detected-disk tray missing");
-    let destinations = body
-        .find("self.board_destination_region")
-        .expect("destination group missing");
-    assert!(
-        source < tray && tray < destinations,
-        "board must read source → detected disks → primary/backup:\n{body}"
-    );
-
-    let source_region = method_body(&gui, "fn board_source_region(");
-    assert!(
-        source_region.contains("DiskRole::Source")
-            && source_region.contains("assignment_conflict("),
-        "source region must validate the physical source role:\n{source_region}"
-    );
-    let destination_region = method_body(&gui, "fn board_destination_region(");
-    let primary = destination_region
-        .find("DiskRole::Primary")
-        .expect("primary destination missing");
-    let backup = destination_region
-        .find("DiskRole::Backup")
-        .expect("backup destination missing");
-    assert!(
-        primary < backup && destination_region.contains("assignment_conflict("),
-        "destination group must validate primary before optional backup:\n{destination_region}"
-    );
-    assert!(
-        body.matches("column_resize_handle(").count() >= 2,
-        "wide media regions need bounded operator resize handles:\n{body}"
-    );
-}
-
-#[test]
-fn disk_board_keeps_the_original_to_copies_flow_visible_and_turns_it_into_progress() {
-    let gui = gui_source();
-    let board = method_body(
-        &gui,
-        "pub(crate) fn disk_assignment_board_panel(&mut self, ui: &mut egui::Ui)",
-    );
-    assert!(
-        board.contains("self.board_flow_strip(ui, &board)"),
-        "disk board must end with the persistent Original → Copies flow:\n{board}"
-    );
-    let flow = method_body(&gui, "fn board_flow_strip(&self, ui: &mut egui::Ui");
-    assert!(
-        flow.contains("self.progress_value()")
-            && flow.contains("self.current_job_id.is_some()")
-            && flow.contains("egui::Shape::line"),
-        "flow strip must become measured progress during a job:\n{flow}"
-    );
 }
 
 #[test]
@@ -2678,81 +2190,6 @@ fn disk_cards_are_keyboard_clickable_and_drag_capable() {
     assert!(
         body.contains(".push_id(id"),
         "every physical disk card must salt its widget ids:\n{body}"
-    );
-}
-
-#[test]
-fn disk_cards_and_assignment_slots_publish_named_button_semantics() {
-    let gui = gui_source();
-    let disk = free_fn_body(&gui, "pub(crate) fn disk_card(");
-    assert!(
-        disk.contains("let accessible_label"),
-        "disk needs a deliberate accessible name:\n{disk}"
-    );
-    assert!(
-        disk.contains("response.widget_info(||")
-            && disk.contains("egui::WidgetInfo::selected(")
-            && disk.contains("egui::WidgetType::Button"),
-        "disk card must expose named, selected button semantics:\n{disk}"
-    );
-
-    let slot = free_fn_body(&gui, "pub(crate) fn assignment_slot(");
-    assert!(
-        slot.contains("let accessible_label"),
-        "slot needs a deliberate accessible name:\n{slot}"
-    );
-    assert!(
-        slot.contains("response.widget_info(||")
-            && slot.contains("egui::WidgetInfo::labeled(")
-            && slot.contains("egui::WidgetType::Button"),
-        "assignment target must expose a named button role:\n{slot}"
-    );
-    assert!(
-        slot.contains("ui.painter_at(response.rect)"),
-        "custom slot painting must be clipped to its own physical role:\n{slot}"
-    );
-}
-
-#[test]
-fn ingest_board_uses_a_semantic_vector_icon_system_instead_of_generic_glyphs() {
-    let gui = gui_source();
-    for icon in [
-        "MediaCard",
-        "StorageDrive",
-        "Ingest",
-        "PrimaryCopy",
-        "SafetyCopy",
-        "Verify",
-        "Manifest",
-        "Report",
-        "Lock",
-        "Warning",
-        "Disconnected",
-    ] {
-        assert!(
-            gui.contains(&format!("AppIcon::{icon}")),
-            "semantic icon AppIcon::{icon} must be implemented"
-        );
-    }
-    assert!(
-        gui.contains("pub(crate) fn draw_app_icon("),
-        "the icon family must share one scalable vector painter"
-    );
-
-    let disk = free_fn_body(&gui, "pub(crate) fn disk_card(");
-    assert!(
-        disk.contains("draw_media_thumbnail("),
-        "detected disks need a designed physical-media thumbnail:\n{disk}"
-    );
-    assert!(
-        !disk.contains("paint_disk_glyph("),
-        "the old generic suitcase glyph must leave disk cards:\n{disk}"
-    );
-
-    let slot = free_fn_body(&gui, "pub(crate) fn assignment_slot(");
-    assert!(
-        slot.contains("draw_role_media_thumbnail("),
-        "source/primary/backup slots must have distinct physical silhouettes:\n{slot}"
     );
 }
 
@@ -2785,114 +2222,6 @@ fn physical_thumbs_use_bare_silhouettes_without_false_verification_badges() {
 }
 
 #[test]
-fn physical_thumbs_detected_media_are_stacked_full_width_rows() {
-    let gui = gui_source();
-    let tray = method_body(&gui, "fn unassigned_disk_tray(\n        &mut self,");
-    assert!(
-        tray.contains("ui.vertical(|ui|") && tray.contains("ui.available_width()"),
-        "detected media must be a vertical stack of full-width rows:\n{tray}"
-    );
-    assert!(
-        !tray.contains("horizontal_wrapped") && !tray.contains("card_width"),
-        "the old two-column card grid must leave Physical Thumbs:\n{tray}"
-    );
-
-    let card = free_fn_body(&gui, "pub(crate) fn disk_card(");
-    assert!(
-        card.contains("72.0") && card.contains("egui::vec2(76.0, 76.0)"),
-        "each detected disk row needs the mockup's compact rhythm and dominant silhouette:\n{card}"
-    );
-    assert!(
-        card.contains("egui::Align2::LEFT_CENTER"),
-        "disk name and capacity must be left aligned beside the silhouette:\n{card}"
-    );
-}
-
-#[test]
-fn rc2_compacts_the_board_and_keeps_disabled_actions_legible_at_1024() {
-    let gui = gui_source();
-    let board = method_body(
-        &gui,
-        "pub(crate) fn disk_assignment_board_panel(&mut self, ui: &mut egui::Ui)",
-    );
-    assert!(
-        board.contains("let board_row_height = 224.0"),
-        "the 1024×700 board needs a bounded compact physical-media row:\n{board}"
-    );
-    let destinations = method_body(&gui, "fn board_destination_region(");
-    assert_eq!(
-        destinations.matches("120.0").count(),
-        2,
-        "primary and optional backup must share the compact slot height:\n{destinations}"
-    );
-    let tray = method_body(&gui, "fn unassigned_disk_tray(");
-    assert!(
-        tray.contains("ui.set_min_height(200.0)"),
-        "detected media should align with the compact 224px board row:\n{tray}"
-    );
-
-    let theme = free_fn_body(&gui, "pub(crate) fn configure_style(");
-    assert!(
-        theme.contains("style.visuals.disabled_alpha = 0.70"),
-        "disabled primary actions must remain identifiable without looking enabled:\n{theme}"
-    );
-
-    let app_ui = method_body(&gui, "fn ui(&mut self, ui: &mut egui::Ui");
-    assert!(
-        app_ui.contains("sticky_hero_for_height")
-            && app_ui.contains("STICKY_HERO_HEIGHT")
-            && app_ui.contains("self.hero_section(ui)"),
-        "1024×700 needs a fixed ingest action and blocking reason below the scrolling board:\n{app_ui}"
-    );
-    let hero = free_fn_body(&gui, "pub(crate) fn hero_button(");
-    assert!(
-        hero.contains("_ => (SURFACE_2(), hairline_stroke(), TEXT_SOFT())"),
-        "the disabled hero needs readable text without adopting the enabled accent tone:\n{hero}"
-    );
-
-    let auto = method_body(&gui, "pub(crate) fn auto_badge(&mut self");
-    assert!(auto.contains("ACCENT()") && !auto.contains("OK()"));
-}
-
-#[test]
-fn tall_source_slots_give_identity_warnings_the_full_text_width() {
-    let gui = gui_source();
-    let slot = free_fn_body(&gui, "pub(crate) fn assignment_slot(");
-    assert!(
-        slot.contains("let compact_warning = response.rect.height() < 160.0")
-            && slot.contains("if compact_warning { 82.0 } else { 14.0 }")
-            && slot.contains("if compact_warning { 90.0 } else { 112.0 }"),
-        "the tall source target must not clip its actionable identity warning:\n{slot}"
-    );
-}
-
-#[test]
-fn physical_thumbs_empty_destinations_show_only_the_plus_target() {
-    let gui = gui_source();
-    let empty = free_fn_body(&gui, "fn draw_empty_assignment_target(");
-    assert!(
-        empty.contains("AppIcon::Plus"),
-        "empty target needs the circular plus"
-    );
-    assert!(
-        !empty.contains("draw_role_media_thumbnail")
-            && !empty.contains("AppIcon::PrimaryCopy")
-            && !empty.contains("AppIcon::SafetyCopy"),
-        "empty destinations must not pretend a physical disk is present:\n{empty}"
-    );
-}
-
-#[test]
-fn physical_thumbs_route_bar_uses_quiet_dot_endpoints() {
-    let gui = gui_source();
-    let flow = method_body(&gui, "fn board_flow_strip(&self, ui: &mut egui::Ui");
-    assert!(
-        flow.contains("circle_filled") && !flow.contains("draw_app_icon("),
-        "the mockup route bar ends in quiet dots rather than competing media icons:\n{flow}"
-    );
-}
-
-#[test]
 fn product_icons_are_svg_assets_not_hand_drawn_primitives() {
     let icons = include_str!("../src/gui/icons.rs");
     let cargo = include_str!("../Cargo.toml");
@@ -2903,108 +2232,6 @@ fn product_icons_are_svg_assets_not_hand_drawn_primitives() {
     assert!(icons.contains("try_load_texture"));
     assert!(!icons.contains("fn draw_card("));
     assert!(!icons.contains("fn draw_drive("));
-}
-
-#[test]
-fn ingest_board_does_not_fall_back_to_emoji_for_lock_or_drag_feedback() {
-    let gui = gui_source();
-    let board = method_body(
-        &gui,
-        "pub(crate) fn disk_assignment_board_panel(&mut self, ui: &mut egui::Ui)",
-    );
-    assert!(
-        !board.contains("🔒"),
-        "lock state must use the vector icon system"
-    );
-    assert!(
-        !board.contains("▣"),
-        "drag preview must use a real media thumbnail"
-    );
-    assert!(
-        board.contains("AppIcon::Lock") && board.contains("draw_media_thumbnail("),
-        "board lock and drag preview must use semantic vector icons:\n{board}"
-    );
-}
-
-#[test]
-fn assignment_slots_expose_valid_invalid_assigned_and_locked_states() {
-    let gui = gui_source();
-    let body = free_fn_body(&gui, "pub(crate) fn assignment_slot(");
-    for state in [
-        "SlotVisualState::Valid",
-        "SlotVisualState::Invalid",
-        "SlotVisualState::Assigned",
-        "SlotVisualState::Locked",
-    ] {
-        assert!(body.contains(state), "slot state {state} missing:\n{body}");
-    }
-    assert!(
-        body.contains("egui::Sense::click()"),
-        "slots must be keyboard/click targets, not drag-only zones:\n{body}"
-    );
-}
-
-#[test]
-fn board_cards_and_slots_preserve_multiline_identity_instead_of_ellipsizing_it() {
-    let gui = gui_source();
-    for function in ["pub(crate) fn disk_card(", "pub(crate) fn assignment_slot("] {
-        let body = free_fn_body(&gui, function);
-        assert!(
-            body.contains(".wrap_mode(egui::TextWrapMode::Wrap)"),
-            "{function} must keep the role/name/capacity lines visible:\n{body}"
-        );
-        assert!(
-            !body.contains(".wrap_mode(egui::TextWrapMode::Truncate)"),
-            "{function} must not collapse multiline content to an ellipsis:\n{body}"
-        );
-    }
-}
-
-/// guideline 10 §A.2: chip pill fixed at 26px (not derived from the
-/// glyph's own line-height, which can drift the pill radius by a px or
-/// two), radius = height/2 = 13, text vertically centered on the rect's
-/// true center rather than a fixed top-offset.
-#[test]
-fn chip_response_is_a_fixed_26px_pill_with_a_centered_glyph() {
-    let gui = gui_source();
-    let body = free_fn_body(&gui, "pub(crate) fn chip_response(");
-    assert!(
-        body.contains("const CHIP_H: f32 = 26.0;"),
-        "chip height must be a fixed 26px constant, not derived from galley metrics:\n{body}"
-    );
-    assert!(
-        body.contains("(CHIP_H / 2.0) as u8"),
-        "pill radius must be exactly height/2:\n{body}"
-    );
-    assert!(
-        body.contains("rect.center().y - galley.size().y / 2.0"),
-        "the glyph must be centered on the rect's true center, not a fixed v_pad offset:\n{body}"
-    );
-}
-
-/// guideline 10 §0/§B: the Acciones grid's OWN 7/7 gap is uniform, so its
-/// horizontal half is a real `item_spacing.x`; but the outer per-family
-/// rhythm has two DIFFERENT gap values in play (7 between grid rows, 12
-/// between families), so the vertical half stays an explicit `add_space`
-/// — the same technique split as guideline 09/10 §0's own worked example.
-/// Pins presence of the row-to-row 7px gap AND its absence before this fix
-/// (an inherited default item_spacing leaking in) would have looked like a
-/// gap, just the wrong one — 9px, not 7px.
-#[test]
-fn actions_grid_uses_explicit_7px_gaps_not_inherited_item_spacing() {
-    let gui = gui_source();
-    let body = method_body(
-        &gui,
-        "pub(crate) fn actions_panel(&mut self, ui: &mut egui::Ui)",
-    );
-    assert!(
-        body.contains("ui.spacing_mut().item_spacing.x = 7.0;"),
-        "the 2-column row must set an explicit 7px horizontal item_spacing:\n{body}"
-    );
-    assert!(
-        body.contains("if row_index > 0") && body.contains("ui.add_space(7.0);"),
-        "rows within a family must have an explicit 7px gap between them:\n{body}"
-    );
 }
 
 /// Wave 3: in-flight config drift. The job is launched with config A, but
@@ -3251,4 +2478,106 @@ fn gate_identity_accepts_one_verified_destination_when_backup_is_unassigned() {
         !gate_identity_matches(Some(&identity), Ok(&with_backup)),
         "adding or changing an optional backup must still invalidate the frozen identity"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Guards del rediseño 2026-12 (spec 0004): sustituyen a los pins de la consola
+// 2026-07 que el rediseño aprobada sustituyó. Pinnean estructura y valores
+// aprobados, no geometría concreta.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn redesign_replaces_the_console_board_with_route_footer_and_overlay() {
+    let gui = gui_source();
+    for anchor in [
+        "fn route_card(",
+        "pub(crate) fn footer(",
+        "fn jornada_overlay(",
+        "fn headline_extra(",
+        "fn main_column(",
+    ] {
+        assert!(gui.contains(anchor), "missing {anchor}");
+    }
+    // Las piezas que el rediseño eliminó no pueden volver.
+    for gone in [
+        "status_pill",
+        "disk_assignment_board_panel",
+        "gate_strip",
+        "volumes_panel",
+        "board_flow_strip",
+    ] {
+        assert!(
+            !gui.contains(gone),
+            "{gone} is retired by the 2026-12 redesign"
+        );
+    }
+}
+
+#[test]
+fn visual_system_id_names_the_redesign() {
+    assert!(gui_source().contains("onset-offload-ui-redesign-2026-12"));
+}
+
+#[test]
+fn type_scale_and_radii_match_the_approved_proposal() {
+    let theme = include_str!("../src/gui/theme.rs");
+    for anchor in [
+        "pub(crate) const TYPE_SMALL: f32 = 13.0;",
+        "pub(crate) const TYPE_BODY: f32 = 15.0;",
+        "pub(crate) const TYPE_TITLE: f32 = 18.0;",
+        "pub(crate) const TYPE_HEADLINE: f32 = 22.0;",
+        "pub(crate) const RADIUS_CARD: u8 = 12;",
+        "pub(crate) const RADIUS_CONTROL: u8 = 8;",
+    ] {
+        assert!(theme.contains(anchor), "missing {anchor}");
+    }
+}
+
+#[test]
+fn safety_holds_keep_their_1_2s_and_their_shortcut_free_zone() {
+    let motion = include_str!("../src/gui/motion.rs");
+    assert!(motion.contains("pub(crate) const HOLD_SECONDS: f32 = 1.2;"));
+    // Liberar y deshacer siguen sin atajo: solo el hold los dispara.
+    let panels = include_str!("../src/gui/panels.rs");
+    assert!(panels.contains("⌘↩"), "the ingest shortcut hint is gone");
+    assert!(panels.contains("⌘."), "the stop shortcut hint is gone");
+}
+
+#[test]
+fn the_gui_never_falls_back_to_emoji_glyphs() {
+    let gui = gui_source();
+    for ch in gui.chars() {
+        let cp = ch as u32;
+        // Solo emoji a color (1F000-1FAFF y el selector FE0F): dingbats
+        // monocromos como ✓ ★ × … son texto legible, no respaldo de icono.
+        let emoji = matches!(cp, 0x1F000..=0x1FAFF | 0xFE0F);
+        assert!(!emoji, "emoji fallback glyph {ch:?} in the gui source");
+    }
+}
+
+#[test]
+fn the_window_remembers_its_size_between_sessions() {
+    let mod_rs = include_str!("../src/gui/mod.rs");
+    let window = include_str!("../src/gui/window.rs");
+    assert!(
+        mod_rs.contains("load_window_size"),
+        "startup no restaura el tamaño"
+    );
+    assert!(
+        window.contains("fn save_window_size"),
+        "el tamaño no se guarda"
+    );
+}
+
+#[test]
+fn desktop_translations_have_matching_keys() {
+    // These two Spanish-only entries exercise the fallback contract.
+    let probes = ["i18n.fallback_probe", "i18n.template_probe"];
+    let missing: Vec<_> = ES
+        .keys()
+        .filter(|k| !probes.contains(k) && !EN.contains_key(**k))
+        .collect();
+    assert!(missing.is_empty(), "Missing English strings: {missing:?}");
+    let missing: Vec<_> = EN.keys().filter(|k| !ES.contains_key(**k)).collect();
+    assert!(missing.is_empty(), "Missing Spanish strings: {missing:?}");
 }

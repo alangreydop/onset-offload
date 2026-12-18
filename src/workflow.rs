@@ -1,5 +1,5 @@
 //! Repeatable DIT workflow runner. Orchestrates
-//! newday, Plan B copy, ASC MHL, fallback report, proxies, and per-card
+//! newday, verified copy, ASC MHL, camera report, proxies, and per-card
 //! workflow logs with the Card Release Gate.
 
 use std::collections::BTreeSet;
@@ -1532,7 +1532,7 @@ fn write_card_log(
     ]);
     lines.extend(card_release_gate_lines(req, shootday, &log_path));
     lines.extend(command_block("newday", newday_output));
-    lines.extend(command_block("plan-b copy", copy_output));
+    lines.extend(command_block("verified copy", copy_output));
     lines.extend(command_block("asc mhl", asc_mhl_output));
     lines.extend(command_block("fallback report", fallback_output));
     lines.extend(command_block("proxies", proxy_output));

@@ -127,7 +127,7 @@ fn engine_batch_c_safety_errors_match_es_table() {
         ),
         (
             "engine.copy_failures",
-            "plan-b copy reporto {n} fallos: NO liberar tarjeta",
+            "La copia registró {n} fallos: NO liberar tarjeta",
         ),
     ] {
         assert_eq!(

@@ -41,92 +41,6 @@ where
     rects.take()
 }
 
-/// HIG-layout pass (2026-07-06, agreed against the Consola spec): body()
-/// hands each column an explicit viewport, reserving the spec's top gap
-/// and bottom margin (padding "clamp(12-16) ... clamp(16-24)") — before
-/// this, the height was captured BEFORE the top gap was spent (a 14px
-/// overflow at the window's bottom edge) and the bottom margin was 0.
-#[test]
-fn column_viewport_reserves_body_margins() {
-    assert_eq!(
-        panels::column_viewport(900.0),
-        900.0 - panels::BODY_TOP_GAP - panels::BODY_BOTTOM_MARGIN
-    );
-    // A degenerate window never yields a negative viewport.
-    assert_eq!(panels::column_viewport(10.0), 0.0);
-}
-
-#[test]
-fn compact_height_keeps_the_ingest_action_in_a_sticky_footer() {
-    assert_eq!(panels::STICKY_HERO_HEIGHT, 96.0);
-    assert!(panels::sticky_hero_for_height(700.0));
-    assert!(panels::sticky_hero_for_height(720.0));
-    assert!(!panels::sticky_hero_for_height(721.0));
-    assert!(!panels::sticky_hero_for_height(900.0));
-}
-
-/// The Consola spec marks the engine log `flex-grow`: it absorbs whatever
-/// the Operación column has left (instead of dead black canvas), while the
-/// collapsed "Edición avanzada" header keeps its reserved slot at the
-/// bottom. Growth is suppressed when the editor is expanded (the column
-/// scrolls then) and in stacked/flow mode (no viewport).
-#[test]
-fn log_fill_height_grows_only_with_editor_collapsed() {
-    assert_eq!(panels::log_fill_height(800.0, 300.0, true), 0.0);
-    assert_eq!(panels::log_fill_height(0.0, 300.0, false), 0.0);
-    assert_eq!(
-        panels::log_fill_height(800.0, 300.0, false),
-        800.0 - 300.0 - panels::EDITOR_COLLAPSED_RESERVE
-    );
-    // A cramped viewport never goes negative — the log keeps its floor.
-    assert_eq!(panels::log_fill_height(300.0, 290.0, false), 0.0);
-}
-
-/// The 5 built-in preset labels are the real overflow case: on a
-/// narrow journal column they must wrap to more rows and NEVER spill past
-/// the panel's right edge. Before the fix (`chip_response` label wrapped
-/// instead of extending) the last chips overflowed the panel; this is the
-/// functional guard against that regression.
-#[test]
-fn preset_chips_wrap_within_panel_and_never_overflow() {
-    // Journal column degrades to ~300–340px (see the col3 clamp); use the
-    // tight end so the 5 chips cannot all sit on one row.
-    let width = 300.0;
-    let labels = [
-        "Cámara principal",
-        "Dron",
-        "Cámara secundaria (B-cam)",
-        "Sonido",
-        "Base",
-    ];
-    let rects = layout_at_width(width, |ui, sink| {
-        let row_width = ui.available_width();
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
-            for (i, label) in labels.iter().enumerate() {
-                let r = chip_response(ui, ("preset_test", i), label, i == 0, row_width).rect;
-                sink.borrow_mut().push(r);
-            }
-        });
-    });
-    assert_eq!(rects.len(), labels.len());
-    for (r, label) in rects.iter().zip(labels) {
-        assert!(
-            r.right() <= width + 0.5,
-            "chip '{label}' overflows the panel: right={} > width={width}",
-            r.right()
-        );
-    }
-    // Genuine wrap: the 5 chips cannot fit on one 300px row, so they must
-    // land on at least two distinct rows.
-    let rows: std::collections::BTreeSet<i32> =
-        rects.iter().map(|r| r.top().round() as i32).collect();
-    assert!(
-        rows.len() >= 2,
-        "preset chips did not wrap: all on one row ({rows:?})"
-    );
-}
-
 /// Mirrors `project_summary_grid`'s real structure (2-column Grid, 4
 /// chips) at the tight end of the Jornada column's width range — the
 /// setup that turned "PROYECTO" into "PROYE/CTO" and "Mountain Road"
@@ -230,7 +144,7 @@ fn professional_route_terminology_is_explicit() {
     assert_eq!(tr("role.source"), "Medio original");
     assert_eq!(tr("role.primary"), "Copia principal");
     assert_eq!(tr("role.backup"), "Copia de seguridad");
-    assert_eq!(tr("gate.locked_pill"), "Tarjeta protegida");
+    assert_eq!(tr("gate.locked_pill"), "Liberación pendiente");
     assert_eq!(tr("board.needs_attention"), "Corrige los avisos de la ruta");
     assert_eq!(
         tr("hero.resolve_route_issues"),
@@ -599,6 +513,7 @@ fn visual_route_status_stays_incomplete_until_assigned_media_is_physically_verif
         !app.physical_route_ready(),
         "missing stable physical identities must keep the visual route blocked"
     );
+    assert!(!app.headline_facts().route_ready);
     let board = disk_assignment_board_model(&app.config, &app.locations, &app.path_overrides);
     assert!(
         panels::required_board_roles_assigned(&board),
@@ -631,7 +546,10 @@ fn storm_over_full_ui_never_produces_a_degenerate_rect() {
     // degeneracies. Each width rebuilds the app so state never bleeds across.
     for &w in &[1440.0, 1024.0, 700.0, 200.0] {
         let mut app = fully_mounted_app();
-        hit_test_storm(w, 700.0, |ui| app.body(ui));
+        hit_test_storm(w, 700.0, |ui| {
+            let mut frame = eframe::Frame::_new_kittest();
+            eframe::App::ui(&mut app, ui, &mut frame);
+        });
     }
 }
 
@@ -645,7 +563,8 @@ fn storm_over_the_moving_controls_never_produces_a_degenerate_rect() {
             text: "3 files".to_string(),
         });
         hit_test_storm(w, 700.0, |ui| {
-            app.hero_section(ui);
+            app.header(ui, false);
+            app.footer(ui);
             for face in [panels::HeroFace::Copying, panels::HeroFace::Verified] {
                 for morph in [0.0, 0.5, 1.0] {
                     ui.push_id((face as u8, morph.to_string()), |ui| {
@@ -654,7 +573,7 @@ fn storm_over_the_moving_controls_never_produces_a_degenerate_rect() {
                 }
             }
             hold_button(ui, "hold", "Hold", OK(), ACCENT_INK, 150.0);
-            switch_toggle(ui, "switch", true);
+            switch_toggle(ui, "switch", true, "Test");
             segmented_control(ui, "segments", &["A", "B", "C"], "B");
             app.undo_modal(ui.ctx());
         });
@@ -780,6 +699,10 @@ fn routed_app(backup: bool) -> NativeApp {
                 "path": format!("/Volumes/{name}"),
                 "project_path": format!("/Volumes/{name}/DEMO_FILM"),
                 "stable_id": format!("id-{name}"),
+                "free_gb": 100.0,
+                "total_gb": 512.0,
+                "free_bytes": json!(100_000_000_000u64),
+                "total_bytes": json!(512_000_000_000u64),
             })
         })
         .collect();
@@ -949,15 +872,15 @@ fn the_advice_matches_what_went_wrong() {
     };
     for (error, hint) in [
         (
-            "ERROR: plan-b copy reporto 2 fallos: NO liberar tarjeta\nA001_C001.mov: existe distinto; usa --overwrite",
+            "ERROR: La copia registró 2 fallos: NO liberar tarjeta\nA001_C001.mov: existe distinto; usa --overwrite",
             "solution.other_file",
         ),
         (
-            "ERROR: plan-b copy reported 1 failures: do NOT release the card\nA001_C002.mov: lectura del origen fallida: Permission denied (os error 13)",
+            "ERROR: Copy reported 1 failures: do NOT release the card\nA001_C002.mov: lectura del origen fallida: Permission denied (os error 13)",
             "solution.card_read",
         ),
         (
-            "ERROR: plan-b copy reporto 1 fallos: NO liberar tarjeta\na.mov: No space left on device (os error 28)",
+            "ERROR: La copia registró 1 fallos: NO liberar tarjeta\na.mov: No space left on device (os error 28)",
             "solution.no_space",
         ),
         (
@@ -1086,11 +1009,9 @@ fn stop_and_the_failure_are_on_the_first_screen() {
             "ERROR: a.mov: VERIFY MISMATCH src 1 dst 2",
         );
         let painted = painted_window(&mut app, size);
-        for needle in [
-            "VERIFY MISMATCH",
-            tr("hero.see_log"),
-            tr("hero.retry_ingest"),
-        ] {
+        assert!(!shows(&painted, "VERIFY MISMATCH"));
+        assert!(app.log.contains("VERIFY MISMATCH"));
+        for needle in ["a.mov", tr("hero.see_log"), tr("hero.retry_action")] {
             assert!(shows(&painted, needle), "{needle} at {size:?}");
         }
     }
@@ -1099,7 +1020,7 @@ fn stop_and_the_failure_are_on_the_first_screen() {
 #[test]
 fn no_text_is_smaller_than_12_points() {
     let mut app = fully_mounted_app();
-    app.ingest_details_open = true;
+    app.fold_log_open = true;
     let painted = painted_window(&mut app, egui::vec2(1440.0, 4000.0));
     assert!(painted.len() > 40, "only {} texts painted", painted.len());
     for text in &painted {
@@ -1192,7 +1113,7 @@ fn no_text_uses_a_fill_colour_on_the_light_theme() {
         ("empty", NativeApp::new()),
     ] {
         app.last_job_poll = Instant::now() + Duration::from_secs(3600);
-        app.ingest_details_open = true;
+        app.fold_log_open = true;
         for text in painted_window(&mut app, egui::vec2(1440.0, 4000.0)) {
             if text.text.trim() == "·" {
                 continue; // a separator, not something to read
@@ -1216,4 +1137,556 @@ fn the_next_card_in_the_queue_does_not_hide_a_failed_one() {
     let painted = painted_window(&mut app, egui::vec2(1440.0, 900.0));
     let notice = trf("hero.failed_before", &[("source", "/Volumes/CARD")]);
     assert!(shows(&painted, &notice));
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// Rediseño 2026-12 (spec `docs/decisions/0004-ui-redesign.md`): las
+// pruebas se escribieron en rojo contra el código anterior y sólo pasan
+// con la propuesta implementada. Cada una nombrada en el Mission packet.
+// ─────────────────────────────────────────────────────────────────────
+
+/// Escala tipográfica aprobada: sólo estos tamaños pueden pintarse. El
+/// drift viejo (12/14/16/27 pt) es justo lo que esto vigila.
+const TYPE_SCALE: [f32; 4] = [13.0, 15.0, 18.0, 22.0];
+
+fn copying_app() -> NativeApp {
+    let mut app = routed_app(true);
+    app.active_route = Some(IntakeRoute::from_config(&app.config));
+    app.current_job_id = Some("job-1".to_string());
+    app.current_job_action = Some(NativeAction::Ingest);
+    app.current_progress = Some(Progress {
+        stage: "copy".to_string(),
+        file: "A001_C003_1217AB.mov".to_string(),
+        file_index: 3,
+        file_count: 8,
+        bytes_done: 37,
+        bytes_total: 100,
+        mbps: 412.0,
+        eta_seconds: 360,
+    });
+    app
+}
+
+fn failed_app() -> NativeApp {
+    let mut app = routed_app(true);
+    settle_ingest(
+        &mut app,
+        "failed",
+        "ERROR: VERIFY MISMATCH src xxh64=1 dst xxh64=2",
+    );
+    app
+}
+
+#[test]
+fn every_painted_text_size_is_on_the_type_scale() {
+    for mut app in [routed_app(true), copying_app(), failed_app()] {
+        let painted = painted_window(&mut app, egui::vec2(1440.0, 900.0));
+        for p in &painted {
+            for (size, _) in &p.runs {
+                assert!(
+                    TYPE_SCALE.contains(size),
+                    "'{}' se pinta a {} pt, fuera de la escala 13/15/18/22",
+                    p.text,
+                    size
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_percentage_is_painted_exactly_once_while_copying() {
+    let mut app = copying_app();
+    let painted = painted_window(&mut app, egui::vec2(1440.0, 900.0));
+    let hits: Vec<&str> = painted
+        .iter()
+        .filter(|p| p.text.contains("37"))
+        .map(|p| p.text.as_str())
+        .collect();
+    assert_eq!(
+        hits.len(),
+        1,
+        "el porcentaje debe aparecer una sola vez, dentro del botón: {hits:?}"
+    );
+}
+
+#[test]
+fn the_layout_survives_150_zoom_on_the_minimum_window() {
+    // 1024×700 al 1.5× dejan un presupuesto de 683×467 puntos.
+    let size = egui::vec2(683.0, 467.0);
+    let mut ready = routed_app(true);
+    let painted = painted_window(&mut ready, size);
+    assert!(
+        shows(&painted, "libres de"),
+        "la capacidad se corta al 150%"
+    );
+    assert!(
+        shows(&painted, "verificar"),
+        "la acción principal se sale de pantalla al 150%"
+    );
+    let mut copying = copying_app();
+    let painted = painted_window(&mut copying, size);
+    assert!(shows(&painted, "Detener"), "Detener se sale al 150%");
+}
+
+#[test]
+fn fill_and_ink_pairs_meet_wcag_contrast() {
+    for theme in [Theme::Dark, Theme::Light] {
+        set_current_theme(theme);
+        let name = if theme == Theme::Light {
+            "light"
+        } else {
+            "dark"
+        };
+        let pairs = [
+            (ACCENT(), ACCENT_INK),
+            (OK_FILL(), ACCENT_INK),
+            (FAIL_FILL(), ACCENT_INK),
+            (TEXT(), BG_0()),
+            (MUTED(), SURFACE_1()),
+            (MUTED(), BG_0()),
+            (TEXT(), SURFACE_3()),
+        ];
+        for (fill, ink) in pairs {
+            assert!(
+                contrast_ratio(fill, ink) >= 4.5,
+                "{name}: {fill:?} sobre {ink:?} da {:.2}, bajo 4.5",
+                contrast_ratio(fill, ink)
+            );
+        }
+    }
+    set_current_theme(Theme::Dark);
+}
+
+fn luminance(c: Color32) -> f64 {
+    let lin = |v: u8| {
+        let v = f64::from(v) / 255.0;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+}
+
+fn contrast_ratio(a: Color32, b: Color32) -> f64 {
+    let (hi, lo) = (
+        luminance(a).max(luminance(b)),
+        luminance(a).min(luminance(b)),
+    );
+    (hi + 0.05) / (lo + 0.05)
+}
+
+#[test]
+fn headline_state_is_a_value_not_a_text() {
+    let facts =
+        |copying: bool, failed: bool, verified: bool, released: bool, ready: bool| HeadlineFacts {
+            copying,
+            failed,
+            stopped: false,
+            verified,
+            released,
+            route_ready: ready,
+            gate_clear: true,
+        };
+    assert_eq!(
+        headline_state(&facts(false, false, false, false, false)).tone,
+        HeadlineTone::Neutral
+    );
+    assert_eq!(
+        headline_state(&facts(false, false, false, false, true)).tone,
+        HeadlineTone::Accent
+    );
+    assert_eq!(
+        headline_state(&facts(true, false, false, false, true)).tone,
+        HeadlineTone::Accent
+    );
+    assert_eq!(
+        headline_state(&facts(false, true, false, false, true)).tone,
+        HeadlineTone::Fail
+    );
+    assert_eq!(
+        headline_state(&facts(false, false, true, false, true)).tone,
+        HeadlineTone::Ok
+    );
+    assert_eq!(
+        headline_state(&facts(false, false, true, true, true)).icon,
+        HeadIcon::ShieldCheck
+    );
+    // El texto pintado no puede mandar sobre el estado: un status FAIL
+    // sobre una ruta sana sigue leyendo como «listo».
+    let mut app = routed_app(true);
+    app.set_status(StatusTone::Fail, "ERROR nothing is wrong");
+    let h = headline_state(&app.headline_facts());
+    assert_eq!(h.tone, HeadlineTone::Accent);
+    assert_eq!(h.title_key, "hero.ready_title");
+}
+
+#[test]
+fn window_size_round_trips_and_never_touches_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("window.json");
+    assert_eq!(window::load_window_size(&path), None);
+    window::save_window_size(&path, [1280.0, 800.0]).unwrap();
+    assert_eq!(window::load_window_size(&path), Some([1280.0, 800.0]));
+    // Basura o fichero truncado: nunca revienta la app, lee como «desconocido».
+    std::fs::write(&path, b"{not json").unwrap();
+    assert_eq!(window::load_window_size(&path), None);
+    // Bajo el mínimo se clamp, nunca se guarda en crudo.
+    window::save_window_size(&path, [10.0, 10.0]).unwrap();
+    assert_eq!(window::load_window_size(&path), Some([1024.0, 700.0]));
+    // El tamaño vive en su propio fichero: config.json no se toca.
+    let config = dir.path().join("config.json");
+    std::fs::write(&config, b"{\"lang\":\"es\"}").unwrap();
+    window::save_window_size(&dir.path().join("window.json"), [1440.0, 900.0]).unwrap();
+    assert_eq!(std::fs::read(&config).unwrap(), b"{\"lang\":\"es\"}");
+}
+
+#[test]
+fn shortcuts_map_to_exactly_ingest_and_stop() {
+    let hit = |key: egui::Key, modifiers: egui::Modifiers| -> Option<ShortcutAction> {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(fonts::definitions());
+        let mut out = None;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            events: vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }],
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(input, |ui| out = shortcut_from_input(ui.ctx()));
+        out
+    };
+    assert_eq!(
+        hit(egui::Key::Enter, egui::Modifiers::COMMAND),
+        Some(ShortcutAction::Ingest)
+    );
+    assert_eq!(
+        hit(egui::Key::Period, egui::Modifiers::COMMAND),
+        Some(ShortcutAction::Stop)
+    );
+    assert_eq!(hit(egui::Key::Enter, egui::Modifiers::NONE), None);
+    assert_eq!(hit(egui::Key::Period, egui::Modifiers::NONE), None);
+    assert_eq!(
+        hit(
+            egui::Key::R,
+            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT
+        ),
+        None,
+        "liberar y deshacer no pueden tener atajo"
+    );
+    // Exhaustivo: añadir una variante rompe este match (y con él, la guarda).
+    fn names(a: ShortcutAction) -> &'static str {
+        match a {
+            ShortcutAction::Ingest => "ingest",
+            ShortcutAction::Stop => "stop",
+        }
+    }
+    assert_eq!(names(ShortcutAction::Ingest), "ingest");
+}
+
+#[test]
+fn workspace_keeps_progress_and_journal_in_bounds() {
+    for (w, h) in [(1440., 900.), (1200., 750.), (1024., 700.), (682., 466.)] {
+        let painted = painted_window(&mut copying_app(), egui::vec2(w, h));
+        let find = |label: &str| {
+            painted
+                .iter()
+                .find(|p| p.text.contains(label))
+                .unwrap_or_else(|| panic!("{w}: missing {label}"))
+        };
+        let speed = find("412").rect;
+        let edge = if w >= 1200. { w - panels::ASIDE_W } else { w };
+        assert!(
+            speed.height() < 24. && speed.bottom() < h / 2. && speed.right() <= edge,
+            "{w} {speed:?}"
+        );
+        assert!(find(tr("job.stop")).rect.right() <= w);
+        if w >= 1200. {
+            assert!(find(tr("panel.journal")).rect.left() >= edge);
+        }
+    }
+}
+
+#[test]
+fn connected_disks_wrap_before_the_journal() {
+    let mut app = routed_app(true);
+    app.config["source"] = json!("");
+    app.config["root"] = json!("");
+    app.config["root2"] = json!("");
+    app.locations = (0..6)
+        .map(|i| {
+            let mut disk = app.locations[0].clone();
+            let name = format!("CAMERA_CARD_{i}");
+            disk["name"] = json!(name);
+            disk["path"] = json!(format!("/Volumes/{name}"));
+            disk["project_path"] = disk["path"].clone();
+            disk["stable_id"] = json!(name);
+            disk
+        })
+        .collect();
+    let painted = painted_window(&mut app, egui::vec2(1440., 900.));
+    let cards: Vec<_> = painted
+        .iter()
+        .filter(|p| p.text.starts_with("CAMERA_CARD_"))
+        .collect();
+    assert_eq!(cards.len(), 6);
+    for card in cards {
+        assert!(
+            card.rect.right() < 1440. - panels::ASIDE_W,
+            "{} {:?}",
+            card.text,
+            card.rect
+        );
+    }
+}
+
+#[test]
+fn empty_slots_do_not_announce_a_ready_route() {
+    let mut app = routed_app(true);
+    for key in ["source", "root", "root2"] {
+        app.config[key] = json!("");
+    }
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    configure_style(&ctx);
+    ctx.set_fonts(fonts::definitions());
+    let mut frame = eframe::Frame::_new_kittest();
+    let output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1440., 900.),
+            )),
+            ..Default::default()
+        },
+        |ui| eframe::App::ui(&mut app, ui, &mut frame),
+    );
+    let tree = output.platform_output.accesskit_update.unwrap();
+    let labels: Vec<_> = tree.nodes.iter().filter_map(|(_, n)| n.label()).collect();
+    assert!(!labels.iter().any(|l| l.contains(tr("board.ready"))));
+    assert_eq!(
+        labels
+            .iter()
+            .filter(|l| l.contains(tr("route.unassigned")))
+            .count(),
+        3
+    );
+}
+
+#[test]
+fn offload_guide_follows_the_required_slots_and_keeps_the_action_visible() {
+    let mut app = routed_app(false);
+    let size = egui::vec2(1024.0, 700.0);
+    for (source, root, title, summary) in [
+        ("", "", "hero.empty_title", "guide.both"),
+        ("/Volumes/CARD", "", "guide.destination", "guide.primary"),
+        (
+            "",
+            "/Volumes/PRIMARY/DEMO_FILM",
+            "hero.empty_title",
+            "guide.source",
+        ),
+        (
+            "/Volumes/CARD",
+            "/Volumes/PRIMARY/DEMO_FILM",
+            "hero.ready_title",
+            "guide.single",
+        ),
+    ] {
+        app.config["source"] = json!(source);
+        app.config["root"] = json!(root);
+        let screen = painted_window(&mut app, size);
+        assert!(
+            shows(&screen, &trf(title, &[("source", "CARD")])),
+            "{title}"
+        );
+        assert!(shows(&screen, tr(summary)), "{summary}");
+        let button = screen
+            .iter()
+            .find(|t| t.text.contains(tr("hero.ready_action")))
+            .unwrap();
+        assert!(button.rect.center().x > size.x * 0.65);
+    }
+    app.locations[1]["stable_id"] = json!("id-CARD");
+    let blocked = painted_window(&mut app, size);
+    assert!(shows(&blocked, tr("guide.blocked")));
+    assert!(!app.headline_facts().route_ready);
+}
+
+#[test]
+fn each_media_prompt_opens_the_picker_without_assigning_media() {
+    for size in [egui::vec2(1024., 700.), egui::vec2(682., 467.)] {
+        for prompt in [
+            "board.source_empty",
+            "board.primary_empty",
+            "board.backup_empty",
+        ] {
+            let mut app = routed_app(false);
+            app.config["source"] = json!("");
+            app.config["root"] = json!("");
+
+            let at = painted_window(&mut app, size)
+                .into_iter()
+                .find(|t| t.text == tr(prompt))
+                .unwrap()
+                .rect
+                .center();
+            let ctx = egui::Context::default();
+            configure_style(&ctx);
+            ctx.set_fonts(fonts::definitions());
+            let mut frame = eframe::Frame::_new_kittest();
+            for n in 0..10 {
+                let mut events = vec![egui::Event::PointerMoved(at)];
+                if n == 5 || n == 6 {
+                    events.push(egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Primary,
+                        pressed: n == 5,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                }
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    events,
+                    time: Some(n as f64 * 0.05),
+                    ..Default::default()
+                };
+                let _ = ctx.run_ui(input, |ui| eframe::App::ui(&mut app, ui, &mut frame));
+            }
+            assert!(egui::Popup::is_any_open(&ctx));
+            assert!(!app.any_role_assigned());
+        }
+    }
+}
+
+#[test]
+fn offload_summary_keeps_both_destinations_in_the_footer() {
+    let mut app = routed_app(true);
+    app.config["camera"] = json!("TEST_CAM");
+    app.config["roll"] = json!("TEST_CAM_A005");
+    for copying in [false, true] {
+        if copying {
+            app = copying_app();
+        }
+        for size in [egui::vec2(1440., 900.), egui::vec2(682., 467.)] {
+            let paint = painted_window(&mut app, size);
+            for name in if copying {
+                ["PRIMARY", "BACKUP", "A001_C003_1217AB.mov"]
+            } else {
+                ["PRIMARY", "BACKUP", "TEST_CAM_A005"]
+            } {
+                assert!(
+                    paint
+                        .iter()
+                        .any(|t| t.rect.center().y > size.y - 104. && t.text.contains(name)),
+                    "{name} missing at {size:?}"
+                );
+            }
+            if copying {
+                assert!(shows(&paint, tr("job.stop")));
+            }
+        }
+    }
+}
+
+#[test]
+fn confirmation_discards_a_roll_when_the_card_changes() {
+    let mut app = routed_app(false);
+    app.config = json!({"source":"/Volumes/CARD","root":"/Volumes/PRIMARY","root2":"","date":"2026-06-20","episode_block":"EP101","day":"Day01","unit":"MU","camera":"B_CAM","roll":"auto","media_kind":"camera"});
+    app.current_plan = Some(Plan {
+        shootday: "20260620_EP101_Day01_MU".into(),
+        media_kind: "camera".into(),
+        camera: "B_CAM".into(),
+        roll: "B_CAM_A002".into(),
+        roots: vec![crate::gui_model::PlanRoot {
+            root: "/Volumes/PRIMARY".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    assert_eq!(app.confirmation_roll(), "B_CAM_A002");
+    app.config["day"] = json!("Day02");
+    assert_eq!(app.confirmation_roll(), tr("guide.auto_roll"));
+    app.config["day"] = json!("Day01");
+    settle_ingest(&mut app, "finished", "");
+    assert_eq!(app.confirmation_roll(), tr("guide.auto_roll"));
+    assert!(
+        app.current_plan.is_some(),
+        "clip review still needs the old plan"
+    );
+    app.clear_path("source");
+    assert!(app.current_plan.is_none());
+}
+
+#[test]
+fn progress_uses_the_running_route_even_if_the_form_changes() {
+    let mut app = copying_app();
+    app.config["source"] = json!("/Volumes/NEXT");
+    app.config["root"] = json!("/Volumes/NEXT_DESTINATION");
+    let paint = painted_window(&mut app, egui::vec2(1024., 700.));
+    assert!(shows(
+        &paint,
+        &trf("hero.copy_title", &[("source", "CARD")])
+    ));
+    assert!(paint
+        .iter()
+        .any(|t| t.rect.center().y > 596. && t.text == "PRIMARY"));
+    assert!(!paint
+        .iter()
+        .any(|t| t.rect.center().y > 596. && t.text.contains("NEXT_DESTINATION")));
+}
+
+#[test]
+fn route_branches_on_desktop_and_stacks_at_high_zoom() {
+    for size in [
+        egui::vec2(1440., 900.),
+        egui::vec2(1024., 700.),
+        egui::vec2(682., 467.),
+    ] {
+        let mut app = routed_app(true);
+        let painted = painted_window(&mut app, size);
+        let row = |name: &str| {
+            painted
+                .iter()
+                .filter(|t| t.text == name)
+                .map(|p| p.rect)
+                .find(|r| r.top() < size.y - 92.)
+                .unwrap_or_else(|| panic!("missing {name} at {size:?}"))
+        };
+        let [a, b, c] = ["CARD", "PRIMARY", "BACKUP"].map(row);
+        if size.x >= 1024. {
+            assert!(
+                a.right() < b.left() && (b.left() - c.left()).abs() < 2.,
+                "{a:?} {b:?} {c:?}"
+            );
+            assert!((a.center().y - (b.center().y + c.center().y) / 2.).abs() < 16.);
+            assert!((100.0..=136.0).contains(&(c.top() - b.top())));
+        } else {
+            assert!(
+                (a.left() - b.left()).abs() < 2. && (b.left() - c.left()).abs() < 2.,
+                "{a:?} {b:?} {c:?}"
+            );
+            assert!(
+                (56.0..=96.0).contains(&(b.top() - a.top())),
+                "{size:?} {a:?} {b:?} {c:?}"
+            );
+            assert!(((c.top() - b.top()) - (b.top() - a.top())).abs() < 2.);
+        }
+        if size.x >= 1200. {
+            assert!(shows(&painted, tr("switch.pdf_report")));
+            assert!(painted
+                .iter()
+                .any(|t| t.text == tr("switch.notify_on") && t.rect.bottom() < size.y - 85.));
+        }
+    }
 }

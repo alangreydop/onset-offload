@@ -200,9 +200,9 @@ pub fn model_dest(name: &str, models_dir: &Path) -> PathBuf {
 
 /// Download a ggml model over HTTPS in-process — no `curl` subprocess, so the
 /// sandbox / App Store build spawns nothing
-/// §2.2). Needs the `cloud` build feature, whose rustls TLS pulls a C crypto
+/// §2.2). Needs the `model-download` build feature, whose rustls TLS pulls a C crypto
 /// backend the lean cross-compile build omits.
-#[cfg(feature = "cloud")]
+#[cfg(feature = "model-download")]
 pub fn download_whisper_model(name: &str, models_dir: &Path) -> Result<PathBuf, String> {
     std::fs::create_dir_all(models_dir).map_err(|e| e.to_string())?;
     let dest = model_dest(name, models_dir);
@@ -222,13 +222,13 @@ pub fn download_whisper_model(name: &str, models_dir: &Path) -> Result<PathBuf, 
     Ok(dest)
 }
 
-/// Lean build (no `cloud`): can't fetch over HTTPS without bundling a C crypto
+/// Lean build (no `model-download`): can't fetch over HTTPS without bundling a C crypto
 /// backend, so the model must be pre-installed.
-#[cfg(not(feature = "cloud"))]
+#[cfg(not(feature = "model-download"))]
 pub fn download_whisper_model(_name: &str, models_dir: &Path) -> Result<PathBuf, String> {
     let _ = std::fs::create_dir_all(models_dir);
     Err(
-        "la descarga de modelos requiere el build con la feature 'cloud' (TLS); \
+        "la descarga de modelos requiere el build con la feature 'model-download' (TLS); \
          instala el modelo manualmente"
             .to_string(),
     )

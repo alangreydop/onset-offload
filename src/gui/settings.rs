@@ -72,27 +72,21 @@ impl NativeApp {
         }
     }
 
-    pub(crate) fn identity_field(&mut self, ui: &mut egui::Ui, label: &str, key: &'static str) {
-        ui.vertical(|ui| {
-            ui.label(RichText::new(label).size(12.0).color(MUTED()));
-            ui.add_space(4.0);
-            let mut value = self.text_value(key);
-            ui.add(
-                egui::TextEdit::singleline(&mut value)
-                    .desired_width(ui.available_width())
-                    .background_color(SURFACE_2())
-                    .text_color(TEXT())
-                    .margin(egui::Margin::symmetric(9, 6)),
-            );
-            self.set_text_field(key, value, true);
-        });
+    fn identity_field(&mut self, ui: &mut egui::Ui, key: &'static str) {
+        let mut value = self.text_value(key);
+        ui.add(
+            egui::TextEdit::singleline(&mut value)
+                .desired_width(ui.available_width())
+                .background_color(SURFACE_3())
+                .text_color(TEXT())
+                .margin(egui::Margin::symmetric(9, 6)),
+        );
+        self.set_text_field(key, value, true);
     }
 
     /// Unidad field: MU|DU segmented, plus the current value as a third
     /// segment if it's neither (never silently clobbers a custom unit).
     pub(crate) fn unit_field(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new(tr("identity.unit")).size(12.0).color(MUTED()));
-        ui.add_space(4.0);
         let unit = self.text_value("unit");
         let options: Vec<&str> = if unit == "MU" || unit == "DU" || unit.is_empty() {
             vec!["MU", "DU"]
@@ -105,8 +99,6 @@ impl NativeApp {
     }
 
     pub(crate) fn camera_field(&mut self, ui: &mut egui::Ui) {
-        eyebrow(ui, tr("identity.camera_eyebrow"));
-        ui.add_space(4.0);
         let active_camera = self.text_value("camera");
         let choices = camera_choices(&self.project_form.camera_list(), &active_camera);
         let mut chosen = active_camera.clone();
@@ -116,6 +108,7 @@ impl NativeApp {
         ui.spacing_mut().icon_width = 16.0;
         egui::ComboBox::from_id_salt("camera_picker_combo")
             .width(ui.available_width())
+            .truncate()
             .icon(|_ui, rect, _visuals, _open| draw_dual_chevron(_ui.painter(), rect))
             .selected_text(if chosen.is_empty() {
                 tr("identity.no_camera").to_string()
@@ -142,12 +135,6 @@ impl NativeApp {
     }
 
     pub(crate) fn media_kind_field(&mut self, ui: &mut egui::Ui) {
-        ui.label(
-            RichText::new(tr("identity.media_kind"))
-                .size(12.0)
-                .color(MUTED()),
-        );
-        ui.add_space(4.0);
         let media_kind = self.text_value("media_kind");
         let camera_label = tr("identity.media_kind_camera");
         let sound_label = tr("identity.media_kind_sound");
@@ -182,8 +169,6 @@ impl NativeApp {
     }
 
     pub(crate) fn proxy_field(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Proxy").size(12.0).color(MUTED()));
-        ui.add_space(4.0);
         let profile = self.text_value("proxy_profile");
         let mut chosen = profile.clone();
         // the combo lists the PROJECT's ladder, not a hardcoded pair.
@@ -196,6 +181,7 @@ impl NativeApp {
         ui.spacing_mut().icon_width = 16.0; // §E1, see camera_field
         egui::ComboBox::from_id_salt("proxy_profile_combo")
             .width(ui.available_width())
+            .truncate()
             .icon(|_ui, rect, _visuals, _open| draw_dual_chevron(_ui.painter(), rect))
             .selected_text(selected_label)
             .show_ui(ui, |ui| {
@@ -212,50 +198,78 @@ impl NativeApp {
     /// `allocate_ui`, which let content bleed past the panel's real width)
     /// so each cell is genuinely capped to half the panel's inner width.
     pub(crate) fn identity_form(&mut self, ui: &mut egui::Ui) {
-        ui.columns(2, |cols| {
-            self.identity_field(&mut cols[0], tr("identity.date"), "date");
-            self.identity_field(&mut cols[1], tr("identity.day"), "day");
-        });
-        ui.add_space(10.0);
-        ui.columns(2, |cols| {
-            self.identity_field(&mut cols[0], tr("identity.episode"), "episode_block");
-            self.unit_field(&mut cols[1]);
-        });
-        ui.add_space(10.0);
-        ui.columns(2, |cols| {
-            self.camera_field(&mut cols[0]);
-            self.media_kind_field(&mut cols[1]);
-        });
-        ui.add_space(10.0);
-        ui.columns(2, |cols| {
-            self.identity_field(&mut cols[0], tr("identity.operator"), "operator");
-            self.proxy_field(&mut cols[1]);
-        });
+        for (key, label) in [
+            ("date", tr("identity.date")),
+            ("day", tr("identity.day")),
+            ("episode_block", tr("identity.episode")),
+            ("unit", tr("identity.unit")),
+            ("media_kind", tr("route.media")),
+            ("camera", tr("identity.camera_eyebrow")),
+            ("roll", tr("identity.roll")),
+            ("proxy_profile", "Proxy"),
+            ("operator", tr("identity.operator")),
+        ] {
+            ui.push_id(key, |ui| {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = SPACE_2;
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(72.0, CONTROL_H),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.set_width(72.0);
+                            ui.add(
+                                egui::Label::new(sf_text(
+                                    label,
+                                    TYPE_SMALL,
+                                    WEIGHT_MEDIUM,
+                                    MUTED(),
+                                ))
+                                .truncate(),
+                            )
+                            .on_hover_text(label);
+                        },
+                    );
+                    ui.vertical(|ui| {
+                        ui.set_width(ui.available_width());
+                        match key {
+                            "unit" => self.unit_field(ui),
+                            "media_kind" => self.media_kind_field(ui),
+                            "camera" => self.camera_field(ui),
+                            "proxy_profile" => self.proxy_field(ui),
+                            "roll" => self.roll_row(ui),
+                            _ => self.identity_field(ui, key),
+                        }
+                    });
+                });
+            });
+        }
     }
 
     pub(crate) fn roll_row(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new(tr("identity.roll")).size(12.0).color(MUTED()));
-        ui.add_space(4.0);
         let roll = self.text_value("roll");
-        let auto_on = roll.eq_ignore_ascii_case("auto") || roll.is_empty();
+        // An empty manual draft must stay editable across frames.
+        let draft_id = ui.make_persistent_id("manual_roll_draft");
+        let manual_draft = ui.data(|d| d.get_temp::<bool>(draft_id).unwrap_or(false));
+        let auto_on = roll.eq_ignore_ascii_case("auto") || (roll.is_empty() && !manual_draft);
         let auto_label = tr("identity.roll_auto");
         let manual_label = tr("identity.roll_manual");
         let mode = if auto_on { auto_label } else { manual_label };
-        ui.horizontal(|ui| {
+        ui.vertical(|ui| {
             if let Some(picked) =
                 segmented_control(ui, "roll_seg", &[auto_label, manual_label], mode)
             {
+                ui.data_mut(|d| d.insert_temp(draft_id, picked != auto_label));
                 if picked == auto_label {
                     self.set_text_field("roll", "auto".to_string(), true);
                 } else {
                     self.set_text_field("roll", String::new(), true);
                 }
             }
+            if auto_on && self.current_plan.is_none() {
+                return;
+            }
             let mut value = if auto_on {
-                self.current_plan
-                    .as_ref()
-                    .map(|p| p.roll.clone())
-                    .unwrap_or_else(|| "auto".to_string())
+                self.confirmation_roll()
             } else {
                 roll.clone()
             };
@@ -263,13 +277,102 @@ impl NativeApp {
                 ui.add(
                     egui::TextEdit::singleline(&mut value)
                         .desired_width(ui.available_width())
-                        .background_color(SURFACE_2())
+                        .background_color(SURFACE_3())
                         .text_color(if auto_on { MUTED() } else { TEXT() })
                         .margin(egui::Margin::symmetric(9, 6)),
                 );
             });
-            if !auto_on {
+            if !auto_on && value != roll {
                 self.set_text_field("roll", value, true);
+            }
+        });
+    }
+
+    /// Panel derecho de la Jornada: formulario de identidad, guardado,
+    /// interruptores, apariencia, idioma, perfil del proyecto, edición
+    /// avanzada y revisión de clips. El mismo contenido abre como
+    /// superposición en ventanas estrechas (`panels.rs::jornada_overlay`).
+    pub(crate) fn journal_aside(&mut self, ui: &mut egui::Ui) {
+        ui.vertical(|ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 3.0;
+            ui.label(sf_text(
+                tr("panel.journal"),
+                TYPE_BODY,
+                WEIGHT_SEMIBOLD,
+                TEXT(),
+            ));
+            ui.add_space(SPACE_2);
+            self.identity_form(ui);
+            ui.add_space(SPACE_3);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                let half = ((ui.available_width() - SPACE_2) / 2.0).max(1.0);
+                let save = ui.add_sized(
+                    egui::vec2(half, BUTTON_H),
+                    egui::Button::new(sf_text(
+                        tr("journal.save_config_button"),
+                        TYPE_SMALL,
+                        WEIGHT_SEMIBOLD,
+                        TEXT(),
+                    ))
+                    .fill(SURFACE_3())
+                    .stroke(Stroke::NONE)
+                    .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL)),
+                );
+                if save.clicked() && self.save_current_config() {
+                    self.set_status(StatusTone::Idle, tr("status.config_saved"));
+                }
+                ui.add_space(SPACE_2);
+                let preset = ui.add_sized(
+                    egui::vec2(half, BUTTON_H),
+                    egui::Button::new(sf_text(
+                        tr("journal.save_as_preset_button"),
+                        TYPE_SMALL,
+                        WEIGHT_SEMIBOLD,
+                        TEXT(),
+                    ))
+                    .fill(SURFACE_3())
+                    .stroke(Stroke::NONE)
+                    .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL)),
+                );
+                if preset.clicked() && self.preset_prompt.is_none() {
+                    self.preset_prompt = Some(String::new());
+                }
+            });
+            self.preset_prompt_row(ui);
+            ui.add_space(SPACE_3);
+            hairline(ui);
+            ui.add_space(SPACE_3);
+            ui.label(sf_text(
+                tr("guide.options"),
+                TYPE_BODY,
+                WEIGHT_SEMIBOLD,
+                TEXT(),
+            ));
+            ui.add_space(SPACE_2);
+            self.switches_panel(ui);
+            ui.add_space(SPACE_3);
+            egui::CollapsingHeader::new(sf_text(
+                tr("guide.preferences"),
+                TYPE_BODY,
+                WEIGHT_MEDIUM,
+                TEXT(),
+            ))
+            .id_salt("interface_preferences")
+            .show_unindented(ui, |ui| {
+                self.appearance_row(ui);
+                self.lang_row(ui);
+            });
+            ui.add_space(SPACE_2);
+            hairline(ui);
+            ui.add_space(SPACE_3);
+            self.project_profile_summary(ui);
+            ui.add_space(SPACE_3);
+            self.project_advanced_editor(ui);
+            if self.current_plan.is_some() {
+                ui.add_space(SPACE_3);
+                self.review_panel(ui);
             }
         });
     }
@@ -282,10 +385,10 @@ impl NativeApp {
     pub(crate) fn appearance_row(&mut self, ui: &mut egui::Ui) {
         ui.label(
             RichText::new(tr("appearance.label"))
-                .size(12.0)
+                .size(TYPE_SMALL)
                 .color(MUTED()),
         );
-        ui.add_space(4.0);
+        ui.add_space(SPACE_1);
         let current = self.text_value("appearance");
         let auto_label = tr("appearance.automatic");
         let light_label = tr("appearance.light");
@@ -314,102 +417,122 @@ impl NativeApp {
     }
 
     pub(crate) fn switches_panel(&mut self, ui: &mut egui::Ui) {
-        self.appearance_row(ui);
-        let switches: [(&str, &str, &str, AppIcon); 8] = [
+        let switches: [(&str, &str, &str); 8] = [
             (
                 "copy_plan_b",
                 tr("switch.copy_plan_b"),
                 tr("switch.help.copy_plan_b"),
-                AppIcon::SafetyCopy,
             ),
-            (
-                "asc_mhl",
-                tr("switch.asc_mhl"),
-                tr("switch.help.asc_mhl"),
-                AppIcon::Manifest,
-            ),
+            ("asc_mhl", tr("switch.asc_mhl"), tr("switch.help.asc_mhl")),
             // re-read the card after copy to catch a degrading
             // reader; off by default (a full second read costs real time).
             (
                 "verify_source",
                 tr("switch.verify_source"),
                 tr("switch.help.verify_source"),
-                AppIcon::Verify,
             ),
             (
                 "make_proxies",
                 tr("switch.make_proxies"),
                 tr("switch.help.make_proxies"),
-                AppIcon::PrimaryCopy,
             ),
-            (
-                "pdf",
-                tr("switch.pdf_report"),
-                tr("switch.help.pdf_report"),
-                AppIcon::Report,
-            ),
-            (
-                "force",
-                tr("switch.force"),
-                tr("switch.help.force"),
-                AppIcon::Warning,
-            ),
+            ("pdf", tr("switch.pdf_report"), tr("switch.help.pdf_report")),
+            ("force", tr("switch.force"), tr("switch.help.force")),
             // fastest disk becomes primary unless the operator
             // pins the order.
             (
                 "keep_root_order",
                 tr("switch.keep_root_order"),
                 tr("switch.help.keep_root_order"),
-                AppIcon::Lock,
             ),
             // notify-on-settle (webhook/notify_cmd), off by default.
             (
                 "notify_on",
                 tr("switch.notify_on"),
                 tr("switch.help.notify_on"),
-                AppIcon::Report,
             ),
         ];
-        for (key, label, help, icon) in switches {
-            ui.horizontal(|ui| {
-                // Design v2 §B8: padding-y 4 -> 6 (hit area ~34, not just
-                // the 22px switch itself) — the macOS click-target minimum
-                // applies to the whole row, not only the toggle glyph.
-                ui.set_min_height(22.0 + SPACE_2 * 1.5);
-                app_icon(ui, icon, 17.0, MUTED());
-                ui.add_space(2.0);
-                ui.label(RichText::new(label).size(13.0).color(TEXT()));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let on = self.bool_value(key);
-                    if switch_toggle(ui, key, on) {
-                        self.set_bool_value(key, !on);
-                        self.set_status(
-                            StatusTone::Idle,
-                            trf("status.config_changed", &[("label", label)]),
-                        );
-                    }
-                });
-            })
-            .response
-            .on_hover_text(help);
+        for (key, label, help) in switches {
+            let on = self.bool_value(key);
+            let row = ui.horizontal(|ui| {
+                ui.set_min_height(26.0);
+                ui.spacing_mut().interact_size.y = 26.0;
+                let width = (ui.available_width() - 34.0 - ui.spacing().item_spacing.x).max(1.0);
+                let caption = ui
+                    .allocate_ui_with_layout(
+                        egui::vec2(width, 26.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.set_width(width);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(label).size(TYPE_SMALL).color(TEXT()),
+                                )
+                                .selectable(false)
+                                .truncate(),
+                            );
+                        },
+                    )
+                    .response
+                    .interact(egui::Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                let toggled = switch_toggle(ui, key, on, label);
+                caption.clicked() || toggled
+            });
+            row.response.on_hover_text(help);
+            if row.inner {
+                self.set_bool_value(key, !on);
+                self.set_status(
+                    StatusTone::Idle,
+                    trf("status.config_changed", &[("label", label)]),
+                );
+            }
         }
-        ui.add_space(10.0);
+        if !self.bool_value("notify_on") {
+            return;
+        }
+        ui.add_space(SPACE_3);
         ui.label(
             RichText::new(tr("switch.webhook_label"))
-                .size(12.0)
+                .size(TYPE_SMALL)
                 .color(MUTED()),
         );
-        ui.add_space(4.0);
+        ui.add_space(SPACE_1);
         let mut webhook = self.text_value("notify_webhook");
         ui.add(
             egui::TextEdit::singleline(&mut webhook)
                 .hint_text("https://ntfy.sh/mi-canal")
                 .desired_width(ui.available_width())
-                .background_color(SURFACE_2())
+                .background_color(SURFACE_3())
                 .text_color(TEXT())
                 .margin(egui::Margin::symmetric(9, 6)),
         );
         self.set_text_field("notify_webhook", webhook, false);
+    }
+
+    /// Idioma de la interfaz: segmentado Es|En. Escribe `config["lang"]` y
+    /// reaplica el idioma al instante (`init_lang`), como hace el arranque.
+    pub(crate) fn lang_row(&mut self, ui: &mut egui::Ui) {
+        ui.label(
+            RichText::new(tr("appearance.language"))
+                .size(TYPE_SMALL)
+                .color(MUTED()),
+        );
+        ui.add_space(SPACE_1);
+        let current = if self.text_value("lang") == "en" {
+            "en"
+        } else {
+            "es"
+        };
+        let es_label = tr("appearance.lang_es");
+        let en_label = tr("appearance.lang_en");
+        let active = if current == "en" { en_label } else { es_label };
+        if let Some(picked) = segmented_control(ui, "lang_seg", &[es_label, en_label], active) {
+            let value = if picked == en_label { "en" } else { "es" };
+            self.set_text_field("lang", value.to_string(), false);
+            crate::strings::init_lang(&self.config);
+        }
+        ui.add_space(SPACE_3);
     }
 
     /// One action-grid cell. Returns true when clicked while enabled.
@@ -470,67 +593,55 @@ impl NativeApp {
             ),
         ];
         let job_running = self.is_job_running();
-        panel_frame().show(ui, |ui| {
-            for (index, (group, cells)) in families.into_iter().enumerate() {
-                if index > 0 {
-                    ui.add_space(12.0);
+        // Sin marco propio: quien llama (el pliegue «Acciones y
+        // verificación») lleva el marco de tarjeta.
+        for (index, (group, cells)) in families.into_iter().enumerate() {
+            if index > 0 {
+                ui.add_space(SPACE_3);
+            }
+            eyebrow(ui, group);
+            ui.add_space(SPACE_2);
+            // Crash-class fix (2026-07-07): sin guarda, en un frame estrecho
+            // o de transición esto se vuelve negativo y `action_cell` entrega
+            // a egui un rect degenereado para un botón real de clic.
+            let col_width = ((ui.available_width() - SPACE_2) / 2.0).max(1.0);
+            let mut pending: Option<NativeAction> = None;
+            let mut reset = false;
+            for (row_index, pair) in cells.chunks(2).enumerate() {
+                if row_index > 0 {
+                    ui.add_space(SPACE_2);
                 }
-                eyebrow(ui, group);
-                ui.add_space(7.0);
-                // Crash-class fix (2026-07-07, see role_segmented_control in
-                // widgets.rs for the full mechanism): unguarded, this goes
-                // negative on a narrow/transitional frame (mid resize), and
-                // `action_cell`'s `ui.add_sized` hands egui a degenerate
-                // rect for a real click-sensing button.
-                let col_width = ((ui.available_width() - 7.0) / 2.0).max(1.0);
-                let mut pending: Option<NativeAction> = None;
-                let mut reset = false;
-                for (row_index, pair) in cells.chunks(2).enumerate() {
-                    if row_index > 0 {
-                        // guideline 10 §B: "gap rejilla H / V: 7 / 7" — the
-                        // vertical half of that pair. Explicit add_space,
-                        // not an inherited item_spacing, for the same reason
-                        // the family-to-family gap above is explicit: this
-                        // outer context has more than one gap value in play
-                        // (7 here, 12 between families), so nothing here may
-                        // be left to a single blanket item_spacing setting.
-                        ui.add_space(7.0);
-                    }
-                    ui.horizontal(|ui| {
-                        // The horizontal half of the grid's uniform 7/7 gap
-                        // — a real `item_spacing`, since this row has only
-                        // ONE gap value in play (unlike the outer context).
-                        ui.spacing_mut().item_spacing.x = 7.0;
-                        for cell in pair {
-                            match cell {
-                                Act(action, label) => {
-                                    let enabled = !job_running || !action.is_background();
-                                    if self.action_cell(ui, label, enabled, col_width) {
-                                        pending = Some(*action);
-                                    }
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = SPACE_2;
+                    for cell in pair {
+                        match cell {
+                            Act(action, label) => {
+                                let enabled = !job_running || !action.is_background();
+                                if self.action_cell(ui, label, enabled, col_width) {
+                                    pending = Some(*action);
                                 }
-                                Reset => {
-                                    if self.action_cell(
-                                        ui,
-                                        tr("action.reset_session"),
-                                        !job_running,
-                                        col_width,
-                                    ) {
-                                        reset = true;
-                                    }
+                            }
+                            Reset => {
+                                if self.action_cell(
+                                    ui,
+                                    tr("action.reset_session"),
+                                    !job_running,
+                                    col_width,
+                                ) {
+                                    reset = true;
                                 }
                             }
                         }
-                    });
-                }
-                if let Some(action) = pending {
-                    self.run_action(action);
-                }
-                if reset {
-                    self.reset_session_state();
-                }
+                    }
+                });
             }
-        });
+            if let Some(action) = pending {
+                self.run_action(action);
+            }
+            if reset {
+                self.reset_session_state();
+            }
+        }
     }
 
     /// Compact project identity readout (Proyecto/Rollo/Cámara/DIT),
@@ -542,7 +653,7 @@ impl NativeApp {
         egui::Frame::new()
             .fill(SURFACE_1())
             .stroke(hairline_stroke())
-            .corner_radius(egui::CornerRadius::same(16))
+            .corner_radius(egui::CornerRadius::same(RADIUS_CARD))
             .inner_margin(egui::Margin::same(0))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -633,7 +744,7 @@ impl NativeApp {
         egui::Frame::new()
             .fill(SURFACE_1())
             .stroke(hairline_stroke())
-            .corner_radius(egui::CornerRadius::same(16))
+            .corner_radius(egui::CornerRadius::same(RADIUS_CARD))
             .inner_margin(egui::Margin::same(0))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -800,16 +911,16 @@ impl NativeApp {
                             ui.add_space(8.0);
                             ui.label(
                                 RichText::new(tr("wizard.dailies_look_label"))
-                                    .size(12.0)
+                                    .size(TYPE_SMALL)
                                     .color(MUTED()),
                             );
-                            ui.add_space(4.0);
+                            ui.add_space(SPACE_1);
                             ui.horizontal(|ui| {
                                 ui.add(
                                     egui::TextEdit::singleline(&mut pf.dailies_lut)
                                         .hint_text(tr("wizard.lut_hint"))
                                         .desired_width((ui.available_width() - 90.0).max(60.0))
-                                        .background_color(SURFACE_2())
+                                        .background_color(SURFACE_3())
                                         .text_color(TEXT())
                                         .margin(egui::Margin::symmetric(9, 6)),
                                 );
@@ -828,15 +939,15 @@ impl NativeApp {
                             ui.add_space(SPACE_2);
                             ui.label(
                                 RichText::new(tr("wizard.camera_roster_label"))
-                                    .size(12.0)
+                                    .size(TYPE_SMALL)
                                     .color(MUTED()),
                             );
-                            ui.add_space(4.0);
+                            ui.add_space(SPACE_1);
                             ui.add(
                                 egui::TextEdit::multiline(&mut pf.cameras)
                                     .desired_rows(3)
                                     .desired_width(f32::INFINITY)
-                                    .background_color(SURFACE_2())
+                                    .background_color(SURFACE_3())
                                     .text_color(TEXT())
                                     .margin(egui::Margin::symmetric(9, 7)),
                             );
@@ -855,12 +966,12 @@ impl NativeApp {
                                 ),
                             ] {
                                 ui.horizontal(|ui| {
-                                    ui.set_min_height(22.0 + SPACE_2 * 1.5);
-                                    ui.label(RichText::new(label).size(13.0).color(TEXT()));
+                                    ui.set_min_height(CONTROL_H);
+                                    ui.label(RichText::new(label).size(TYPE_SMALL).color(TEXT()));
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
-                                            if switch_toggle(ui, label, *on) {
+                                            if switch_toggle(ui, label, *on, label) {
                                                 *on = !*on;
                                             }
                                         },

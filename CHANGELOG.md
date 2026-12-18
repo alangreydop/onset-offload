@@ -1,6 +1,29 @@
 # Changelog
 
-## Unreleased
+## 0.1.6
+
+- Follow the original media to both destinations in a compact, connected layout. Narrow windows and high zoom retain the stacked view when space is limited.
+
+## 0.1.5
+
+- Compare the original and both copies in aligned rows. Click a row or drag a connected drive onto it.
+- Review the day and copy options together. Select an option by its label or switch.
+
+## 0.1.4
+
+- Review camera, roll and destination drives beside the offload button. During a copy the footer follows the running job, with its current file and one overall progress indicator.
+- Verification errors name the affected clip and show recovery steps. The log retains the original checksum details.
+
+## 0.1.3
+
+- Select a source and a destination directly in the board. The next required slot is highlighted and a second copy remains optional.
+- The headline and the offload button now agree when a drive cannot be identified. Preferences are grouped below offload options.
+
+## 0.1.2
+
+- The desktop app and the CLI use the same local copy and verification engine. The model-download feature enables optional speech model downloads.
+- The workspace keeps transfer speed, time remaining and Stop visible at high zoom. Connected drives wrap before the day panel.
+- Empty slots announce their unassigned state. The app distinguishes verified copies from release approval.
 
 Safety fixes:
 

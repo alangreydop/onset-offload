@@ -2,16 +2,13 @@
 //! existing Rust engine modules: no HTML template, no WebView, no local UI
 //! protocol. The dev `onset-offload server` remains available separately.
 //!
-//! Visual language: "Consola" redesign — an Apple
-//! pro-instrument dark surface (Final Cut / Logic), three columns (Volúmenes /
-//! Operación / Jornada), a header readout + Card Release Gate control, and a
-//! full-width safety strip. Ported token-for-token from the design spec at
-//! `design_handoff_consola/` (README.md = spec, ConsolaRef.dc.html = reference
-//! render). Documented divergences from the mockup: proxy profile has 2 real
-//! values not 4, operator auto-derives from the camera grammar (A_CAM → Ana,
-//! original spec) and stays hand-editable for cameras that don't name one,
-//! the plan is computed on demand (Revisar plan) instead of
-//! live-derived, and ⏏ hides a volume from the list without unmounting it.
+//! Visual language: "Consola" — rediseño 2026-12
+//! (`docs/decisions/0004-ui-redesign.md`): un solo titular de estado, un
+//! recorrido visible de la tarjeta a sus copias, el panel de la Jornada a la
+//! derecha y una barra inferior fija con la acción principal y el progreso
+//! dentro. Portado de la propuesta aprobada (`propuesta/`, generador
+//! `herramientas/dibujo.py`). Divergencias documentadas en 0004 y en el
+//! ledger de la Mission.
 
 use std::time::{Duration, Instant};
 
@@ -49,6 +46,7 @@ mod state;
 mod stop;
 mod theme;
 mod widgets;
+mod window;
 
 pub(crate) use fonts::*;
 pub(crate) use icons::*;
@@ -65,15 +63,47 @@ const JOB_POLL_INTERVAL: Duration = Duration::from_secs(1);
 /// más reciente primero, dedupe".
 const MAX_PATH_HISTORY: usize = 4;
 
+/// Atajos aprobados en la propuesta 2026-12: ⌘↩ volcar y ⌘. detener (siempre
+/// por la confirmación habitual). Liberar y deshacer NO tienen atajo: exigen
+/// mantener pulsado 1,2 s y eso no se salta con teclado. El enum es
+/// exhaustivo a propósito — añadir una variante rompe la prueba
+/// `shortcuts_map_to_exactly_ingest_and_stop`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ShortcutAction {
+    Ingest,
+    Stop,
+}
+
+/// Consume los atajos globales del frame, si los hubo. Vive aquí (y no en un
+/// widget) porque es una orden de la app, no de un control.
+pub(crate) fn shortcut_from_input(ctx: &egui::Context) -> Option<ShortcutAction> {
+    let ingest = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Enter);
+    let stop = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Period);
+    ctx.input_mut(|i| {
+        if i.consume_shortcut(&ingest) {
+            return Some(ShortcutAction::Ingest);
+        }
+        if i.consume_shortcut(&stop) {
+            return Some(ShortcutAction::Stop);
+        }
+        None
+    })
+}
+
 pub fn run_app(_host: &str, _port: u16) -> Result<(), String> {
     // Aplica el idioma UNA vez al arrancar (ONSET_LANG env, si no
     // config["lang"], si no español). `init_lang` existía
     // pero nadie lo llamaba, así que cambiar el idioma no hacía nada.
     crate::strings::init_lang(&crate::server::config::load_config());
+    // La ventana recuerda su tamaño entre sesiones (spec 0004 req. 9): lo
+    // recordado, si hay y es saneado; si no, el tamaño por defecto.
+    let initial_size = window::window_state_path()
+        .and_then(|path| window::load_window_size(&path))
+        .unwrap_or(WINDOW_SIZE);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(crate::branding::app_name())
-            .with_inner_size(WINDOW_SIZE)
+            .with_inner_size(initial_size)
             .with_min_inner_size(WINDOW_MIN_SIZE),
         ..Default::default()
     };

@@ -8,7 +8,7 @@
 
 Hasta que alguien la copia, la tarjeta de cámara es la única copia del trabajo del día. Onset Offload la copia a dos discos, comprueba que las dos copias coinciden con la tarjeta y deja preparada la documentación que necesita montaje.
 
-Es una aplicación de escritorio y una herramienta de terminal, escrita en Rust. No necesita cuenta y solo se conecta a internet si le pides que descargue un modelo de voz para las transcripciones. Es gratuita, con licencia Apache 2.0.
+Es una aplicación de escritorio y una herramienta de terminal, escrita en Rust. No necesita cuenta y puede trabajar sin conexión. La descarga de modelos de voz y los avisos por webhook son opcionales. Es gratuita, con licencia Apache 2.0.
 
 [Instalación](#instalación) · [Cómo se usa](#cómo-se-usa) · [Qué comprueba](#qué-comprueba) · [Estado del proyecto](#estado-del-proyecto) · [Colaborar](#colaborar)
 
@@ -63,7 +63,10 @@ Abre la aplicación:
 ./target/release/onset-offload app
 ```
 
-Elige la tarjeta, elige uno o dos discos y pulsa **Ingestar y verificar**.
+1. En **Jornada**, revisa la fecha, la cámara y el roll. En ventanas estrechas, abre el panel desde la cabecera.
+2. Pulsa **Medio original** y elige la tarjeta. Abre **Copia principal** y elige el disco de destino. Para una segunda copia, asigna otro disco físico a **Copia de seguridad**. También puedes arrastrar cada medio a su posición.
+3. Confirma la cámara, el roll y los discos en la barra inferior. Revisa las carpetas en **Plan de copia**. Pulsa **Volcar y verificar**. Durante el volcado, **Detener** pide confirmación.
+4. Si falla, conserva la tarjeta y abre **Ver registro**. Si la copia se verifica, comprueba los requisitos de entrega antes de mantener pulsado el control de liberación. Solo el DIT autoriza el formateo.
 
 Lo mismo desde la terminal:
 
@@ -92,7 +95,7 @@ La aplicación está en español y en inglés. El español es el idioma por defe
 
 ## Estado del proyecto
 
-Versión 0.1.1. El desarrollo empezó antes que este repositorio; el historial anterior es privado porque nombra producciones reales. Consulta los [cambios](CHANGELOG.md) (en inglés).
+Versión 0.1.6. El desarrollo empezó antes que este repositorio; el historial anterior es privado porque nombra producciones reales. Consulta los [cambios](CHANGELOG.md) (en inglés).
 
 - El autor usa la aplicación en rodajes reales. **El motor de copia se ha reescrito para esta versión pública y todavía no ha estado en un rodaje.** Hasta entonces, ten una segunda forma de comprobar tus copias.
 - Está desarrollada y probada en macOS. Hay código para Windows y Linux, pero esta versión no se ha probado ahí.

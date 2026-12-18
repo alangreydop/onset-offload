@@ -58,6 +58,11 @@ impl NativeApp {
         };
         self.set_status(tone, text);
         if ingest {
+            // Keep the plan for clip review, but its roll may have been used.
+            if status != "running" {
+                self.plan_used = true;
+                self.review_rows_key.clear();
+            }
             match status {
                 "failed" | "missing" => {
                     let reason = failure_text(&self.log);
@@ -88,6 +93,7 @@ impl NativeApp {
         self.ingest_outcome = None;
         self.released = false;
         self.copy_verified = false;
+        self.active_route = None;
         self.current_job_id = Some(id);
         self.current_job_action = Some(NativeAction::Ingest);
         self.log.clear();
@@ -120,6 +126,9 @@ impl NativeApp {
         // identity frozen when they were queued from their immutable metadata
         // instead of attributing them to whatever is currently mounted.
         if matches!(self.current_job_action, Some(NativeAction::Ingest)) {
+            if self.active_route.is_none() {
+                self.active_route = job.get("metadata").map(IntakeRoute::from_config);
+            }
             self.launch_identity = job
                 .get("metadata")
                 .and_then(|meta| meta.get("_gate_identity"))
@@ -196,6 +205,7 @@ impl NativeApp {
             self.current_job_id = None;
             self.current_job_action = None;
             self.current_progress = None;
+            self.active_route = None;
             if let Some(snapshot) = undo_offer {
                 self.offer_undo(&job_id, &snapshot);
             }
@@ -248,6 +258,7 @@ impl NativeApp {
         // Another card, another story. Choosing the same one again is not.
         if field == "source" && self.text_value("source") != path {
             self.ingest_outcome = None;
+            self.current_plan = None;
         }
         self.config = match field {
             "source" => {
@@ -284,6 +295,7 @@ impl NativeApp {
         if field == "source" {
             // Another card, another story.
             self.ingest_outcome = None;
+            self.current_plan = None;
         }
         let text = match field {
             "source" => tr("status.source_cleared"),
@@ -317,6 +329,7 @@ impl NativeApp {
                     let empty_plan = json!({});
                     let raw_plan = result.get("plan").unwrap_or(&empty_plan);
                     self.current_plan = Plan::from_value(raw_plan);
+                    self.plan_used = false;
                     if self.current_plan.is_some() {
                         self.set_status(StatusTone::Idle, tr("status.plan_computed"));
                     } else {
@@ -362,6 +375,7 @@ impl NativeApp {
                         // lanzamiento y la completitud, el éxito del job A
                         // no se acredita a la config B.
                         self.launch_identity = launch_identity;
+                        self.active_route = Some(IntakeRoute::from_config(&self.config));
                         self.current_job_id = Some(job_id.clone());
                         self.current_job_action = Some(action);
                         self.ingest_outcome = None;

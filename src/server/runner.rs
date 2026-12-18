@@ -24,7 +24,7 @@ pub const TOOL_PATH_PREFIXES: [&str; 6] = [
 ];
 
 /// Settled (finished/failed) jobs kept in memory; older ones are pruned so a
-/// long field session (many intakes/uploads) cannot grow the map unbounded.
+/// long field session (many intakes) cannot grow the map unbounded.
 const MAX_SETTLED_JOBS: usize = 50;
 
 fn jobs() -> &'static Mutex<HashMap<String, Value>> {
@@ -541,7 +541,7 @@ pub fn get_job(job_id: &str) -> Value {
 
 /// True if any background job is currently running. The native window's
 /// CloseGuard (gui.rs) calls this in-process — same JOBS map the server writes —
-/// to warn before closing mid copy/upload, mirroring the PySide6 host.
+/// to warn before closing during a copy, mirroring the PySide6 host.
 pub fn any_job_running() -> bool {
     let jobs = lock_jobs();
     jobs.values()
@@ -668,7 +668,7 @@ fn job_action_label(cmd: &[String]) -> &'static str {
     use crate::strings::tr;
     match cmd.get(2).map(String::as_str).unwrap_or("") {
         // Claves propias donde el label de job difiere del boton de la GUI
-        // ("Ingesta" vs "Ingestar", "Subir a S3" vs "Subir jornada a S3");
+        // ("Ingesta" vs "Ingestar");
         // el resto reutiliza las claves action.* de la tabla de la GUI.
         "card-intake" => tr("engine.job.card_intake"),
         "make-proxies" => tr("action.make_proxies"),
@@ -689,7 +689,7 @@ fn flag_value<'a>(cmd: &'a [String], flag: &str) -> Option<&'a str> {
 
 /// Extract the "(X.XX GB)" segment from the `total_bytes: N (X.XX GB)` line
 /// `offload::ingest`'s CLI wrapper prints — absent on jobs that never copy
-/// (day-level checks/uploads), in which case the caller just omits it.
+/// (day-level checks), in which case the caller just omits it.
 fn extract_total_gb(output: &str) -> Option<&str> {
     output.lines().find_map(|line| {
         let rest = line.strip_prefix("total_bytes: ")?;

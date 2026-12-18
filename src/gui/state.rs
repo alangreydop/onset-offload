@@ -28,6 +28,26 @@ pub(crate) enum IngestOutcome {
     Stopped,
 }
 
+/// Only the paths frozen by the runner belong next to its measured progress.
+pub(crate) struct IntakeRoute {
+    pub source: String,
+    pub destinations: Vec<String>,
+}
+
+impl IntakeRoute {
+    pub fn from_config(config: &Value) -> Self {
+        Self {
+            source: config["source"].as_str().unwrap_or_default().into(),
+            destinations: ["root", "root2"]
+                .iter()
+                .filter_map(|key| config[*key].as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned)
+                .collect(),
+        }
+    }
+}
+
 pub(crate) struct NativeApp {
     pub(crate) config: Value,
     pub(crate) presets: Vec<Value>,
@@ -39,6 +59,7 @@ pub(crate) struct NativeApp {
     /// engine's `PROGRESO` lines; `None` before the first line arrives or when
     /// no job is running.
     pub(crate) current_progress: Option<Progress>,
+    pub(crate) active_route: Option<IntakeRoute>,
     pub(crate) last_job_poll: Instant,
     /// Written only by `set_status`, always with its tone. The tone is never
     /// read back from the words: they change with the language.
@@ -51,8 +72,14 @@ pub(crate) struct NativeApp {
     pub(crate) failed_source: Option<String>,
     /// The operator asked to see the log; cleared once it has been scrolled to.
     pub(crate) reveal_log: bool,
-    /// Height the fixed ingest footer took in the last frame.
-    pub(crate) sticky_hero_height: f32,
+    /// Open state of the three central folds (rediseño 2026-12): plan de
+    /// copia, acciones y registro.
+    pub(crate) fold_plan_open: bool,
+    pub(crate) fold_actions_open: bool,
+    pub(crate) fold_log_open: bool,
+    /// Ventana estrecha: la Jornada abre como superposición desde la
+    /// cabecera (el panel derecho solo vive con ≥1200×750).
+    pub(crate) jornada_overlay: bool,
     pub(crate) log: String,
     pub(crate) released: bool,
     pub(crate) copy_verified: bool,
@@ -72,8 +99,15 @@ pub(crate) struct NativeApp {
     pub(crate) project_form: ProjectForm,
     pub(crate) current_job_action: Option<NativeAction>,
     pub(crate) current_plan: Option<Plan>,
+    pub(crate) plan_used: bool,
     pub(crate) project_open: bool,
     pub(crate) project_advanced_open: bool,
+    /// Memoria de tamaño de ventana (spec 0004 req. 9): último tamaño
+    /// confirmado en disco y el pendiente de estabilizar (un arrastre de
+    /// borde escribe al parar, no en cada frame).
+    pub(crate) window_remembered: Option<[f32; 2]>,
+    pub(crate) window_pending: Option<[f32; 2]>,
+    pub(crate) window_pending_at: Instant,
     /// Volumes the operator retired from the list with ⏏ (UI-only; never
     /// unmounts). Restored via the "Mostrar N ocultos" link.
     #[cfg(test)]
@@ -121,15 +155,6 @@ pub(crate) struct NativeApp {
     /// a replacement card at the same display label never inherits selection.
     pub(crate) selected_disk_path: Option<String>,
     pub(crate) dragged_disk_path: Option<String>,
-    /// Secondary workbench disclosure. Disk assignment stays visible even
-    /// when operational metadata and logs are collapsed.
-    pub(crate) ingest_details_open: bool,
-    /// User-adjustable widths for the physical board and jornada work areas. Kept in
-    /// memory only: resizing is a workstation preference, never production
-    /// configuration and never part of the Card Release Gate identity.
-    pub(crate) media_panel_width: f32,
-    pub(crate) destination_panel_width: f32,
-    pub(crate) journal_panel_width: f32,
 }
 
 impl NativeApp {
@@ -162,14 +187,18 @@ impl NativeApp {
             last_location_refresh: Instant::now() - LOCATION_REFRESH_INTERVAL,
             current_job_id: None,
             current_progress: None,
+            active_route: None,
             last_job_poll: Instant::now() - JOB_POLL_INTERVAL,
-            status: tr("status.ready").to_string(),
+            status: String::new(),
             tone: StatusTone::Idle,
             ingest_outcome: None,
             failed_before: None,
             failed_source: None,
             reveal_log: false,
-            sticky_hero_height: super::panels::STICKY_HERO_HEIGHT,
+            fold_plan_open: false,
+            fold_actions_open: false,
+            fold_log_open: false,
+            jornada_overlay: false,
             log,
             released: false,
             copy_verified: false,
@@ -181,6 +210,7 @@ impl NativeApp {
             project_form: ProjectForm::load(),
             current_job_action: None,
             current_plan: None,
+            plan_used: false,
             project_open: false,
             project_advanced_open: false,
             #[cfg(test)]
@@ -189,15 +219,14 @@ impl NativeApp {
             review_rows: Vec::new(),
             review_rows_key: String::new(),
             release_gate_clear: false,
+            window_remembered: None,
+            window_pending: None,
+            window_pending_at: Instant::now(),
             path_overrides: std::collections::HashMap::new(),
             path_edit_buffer: std::collections::HashMap::new(),
             last_focused_vol: None,
             selected_disk_path: None,
             dragged_disk_path: None,
-            ingest_details_open: true,
-            media_panel_width: 270.0,
-            destination_panel_width: 310.0,
-            journal_panel_width: 352.0,
         }
     }
 
@@ -400,6 +429,7 @@ impl NativeApp {
     }
 
     /// How many disks the verified copy is on.
+    #[cfg(test)]
     pub(crate) fn destination_count(&self) -> usize {
         ["root", "root2"]
             .iter()
@@ -407,6 +437,7 @@ impl NativeApp {
             .count()
     }
 
+    #[cfg(test)]
     pub(crate) fn verified_caption(&self) -> String {
         let copies = if self.destination_count() > 1 {
             tr("hero.verified_on_two")
@@ -425,7 +456,7 @@ impl NativeApp {
     /// Whether the running job is an actual card COPY (Ingest) —
     /// the only jobs whose status may say "Copiando". Everything else
     /// (proxies, transcripts, checks…) presents by its own action label.
-    fn job_is_copy(&self) -> bool {
+    pub(crate) fn job_is_copy(&self) -> bool {
         matches!(self.current_job_action, Some(NativeAction::Ingest))
     }
 
@@ -440,6 +471,7 @@ impl NativeApp {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn display_status(&self) -> String {
         if self.released {
             tr("gate.released_status").to_string()
@@ -450,7 +482,7 @@ impl NativeApp {
                     &[("pct", &self.progress_percent().to_string())],
                 )
             } else {
-                // Non-copy job: its own action label ("Conectar S3 · en curso").
+                // Non-copy jobs use their own action label.
                 let label = self
                     .current_job_action
                     .map(NativeAction::label)
@@ -478,6 +510,7 @@ impl NativeApp {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn display_status_color(&self) -> Color32 {
         if self.released {
             MUTED()
@@ -514,6 +547,7 @@ impl NativeApp {
 
     /// The pill glows (a soft outer ring) on the two states that most need
     /// attention at a glance: an active copy, and a loud failure.
+    #[cfg(test)]
     pub(crate) fn status_glow(&self) -> bool {
         self.current_job_id.is_some() || matches!(self.status_tone(), StatusTone::Fail)
     }
@@ -530,11 +564,13 @@ impl NativeApp {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn progress_percent(&self) -> i32 {
         (self.progress_value() * 100.0).round() as i32
     }
 
     /// Job-card detail line mirroring the design's state machine captions.
+    #[cfg(test)]
     pub(crate) fn progress_label(&self) -> &'static str {
         if self.released {
             tr("gate.released_status")
@@ -542,7 +578,7 @@ impl NativeApp {
             if self.job_is_copy() {
                 tr("progress.copying_verifying")
             } else {
-                // See job_is_copy: a login/upload/report must never claim
+                // See job_is_copy: a report must never claim
                 // the card-copy caption.
                 tr("progress.job_in_progress")
             }
@@ -563,6 +599,7 @@ impl NativeApp {
 
     /// Whether the job card has anything to show this session (a job ran,
     /// is running, or the last one failed) — hidden on a fresh idle session.
+    #[cfg(test)]
     pub(crate) fn job_card_visible(&self) -> bool {
         self.current_job_id.is_some()
             || self.copy_verified
@@ -731,6 +768,137 @@ impl NativeApp {
             .is_some_and(|path| !present.contains(path))
         {
             self.dragged_disk_path = None;
+        }
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// Rediseño 2026-12 (spec 0004): titular de estado único. El estado vive
+// como VALOR puro (`headline_state`), nunca se deduce del texto pintado:
+// pintar sólo traduce claves y rellena argumentos.
+// ─────────────────────────────────────────────────────────────────────
+
+/// Icono del titular: mapea 1:1 con los SVG Bootstrap embebidos.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum HeadIcon {
+    SdCard,
+    Lock,
+    Warning,
+    ShieldCheck,
+}
+
+/// Tono semántico del titular: neutro (vacío), acento (listo/copiando), ok
+/// (verificado/liberado), fail (fallido) y warn (detenido).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum HeadlineTone {
+    Neutral,
+    Accent,
+    Ok,
+    Warn,
+    Fail,
+}
+
+/// Todo lo que el titular necesita para decidir. Valor puro y exhaustivo:
+/// el orden de `headline_state` es el contrato de prioridades.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct HeadlineFacts {
+    pub copying: bool,
+    pub failed: bool,
+    pub stopped: bool,
+    pub verified: bool,
+    pub released: bool,
+    pub route_ready: bool,
+    pub gate_clear: bool,
+}
+
+/// La forma del titular: icono, tono y CLAVES de texto. Las claves son el
+/// contrato — cambiarlas obliga a tocar ES y EN a la vez
+/// (`every_en_key_exists_in_es`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Headline {
+    pub icon: HeadIcon,
+    pub tone: HeadlineTone,
+    pub title_key: &'static str,
+    pub sub_key: &'static str,
+}
+
+/// Prioridades del titular único: un volcado en curso manda; después el
+/// fallo y el detenido (que siguen en pantalla hasta dealt-with); después
+/// liberado y verificado; después la ruta lista; al final, vacío.
+pub(crate) fn headline_state(f: &HeadlineFacts) -> Headline {
+    if f.copying {
+        return Headline {
+            icon: HeadIcon::Lock,
+            tone: HeadlineTone::Accent,
+            title_key: "hero.copy_title",
+            sub_key: "hero.copy_sub",
+        };
+    }
+    if f.failed {
+        return Headline {
+            icon: HeadIcon::Warning,
+            tone: HeadlineTone::Fail,
+            title_key: "hero.fail_title",
+            sub_key: "hero.fail_sub",
+        };
+    }
+    if f.stopped {
+        return Headline {
+            icon: HeadIcon::Warning,
+            tone: HeadlineTone::Warn,
+            title_key: "hero.stopped_title",
+            sub_key: "hero.ingest_stopped",
+        };
+    }
+    if f.released {
+        return Headline {
+            icon: HeadIcon::ShieldCheck,
+            tone: HeadlineTone::Ok,
+            title_key: "gate.released_status",
+            sub_key: "hero.released_sub",
+        };
+    }
+    if f.verified {
+        return Headline {
+            icon: HeadIcon::ShieldCheck,
+            tone: HeadlineTone::Ok,
+            title_key: "hero.verified_title",
+            // El gate mande o no mande, el titular sigue diciendo lo que se
+            // verificó; el subtítulo cambia a «tarjeta protegida».
+            sub_key: if f.gate_clear {
+                "hero.verified_sub"
+            } else {
+                "gate.strip_not_ready"
+            },
+        };
+    }
+    if f.route_ready {
+        return Headline {
+            icon: HeadIcon::SdCard,
+            tone: HeadlineTone::Accent,
+            title_key: "hero.ready_title",
+            sub_key: "hero.ready_sub",
+        };
+    }
+    Headline {
+        icon: HeadIcon::SdCard,
+        tone: HeadlineTone::Neutral,
+        title_key: "hero.empty_title",
+        sub_key: "hero.empty_sub",
+    }
+}
+
+impl NativeApp {
+    /// Los hechos del titular, derivados de los valores (nunca del texto).
+    pub(crate) fn headline_facts(&self) -> HeadlineFacts {
+        HeadlineFacts {
+            copying: self.current_job_id.is_some() && self.job_is_copy(),
+            failed: self.ingest_failed(),
+            stopped: matches!(self.ingest_outcome, Some(IngestOutcome::Stopped)),
+            verified: self.release_verified(),
+            released: self.released,
+            route_ready: self.physical_route_ready(),
+            gate_clear: self.release_gate_clear,
         }
     }
 }

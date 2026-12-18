@@ -11,12 +11,6 @@ use super::*;
 pub(crate) enum AppIcon {
     MediaCard,
     StorageDrive,
-    Ingest,
-    PrimaryCopy,
-    SafetyCopy,
-    Verify,
-    Manifest,
-    Report,
     Lock,
     Warning,
     Disconnected,
@@ -25,7 +19,7 @@ pub(crate) enum AppIcon {
     Terminal,
     Sliders,
     Calendar,
-    Plus,
+    ShieldCheck,
 }
 
 fn svg_asset(icon: AppIcon) -> (&'static str, &'static [u8]) {
@@ -37,30 +31,6 @@ fn svg_asset(icon: AppIcon) -> (&'static str, &'static [u8]) {
         AppIcon::StorageDrive => (
             "bytes://onset-icons/bootstrap/device-ssd.svg",
             include_bytes!("../../assets/icons/bootstrap/device-ssd.svg"),
-        ),
-        AppIcon::Ingest => (
-            "bytes://onset-icons/bootstrap/copy.svg",
-            include_bytes!("../../assets/icons/bootstrap/copy.svg"),
-        ),
-        AppIcon::PrimaryCopy => (
-            "bytes://onset-icons/bootstrap/copy.svg",
-            include_bytes!("../../assets/icons/bootstrap/copy.svg"),
-        ),
-        AppIcon::SafetyCopy => (
-            "bytes://onset-icons/bootstrap/database-check.svg",
-            include_bytes!("../../assets/icons/bootstrap/database-check.svg"),
-        ),
-        AppIcon::Verify => (
-            "bytes://onset-icons/bootstrap/check-circle.svg",
-            include_bytes!("../../assets/icons/bootstrap/check-circle.svg"),
-        ),
-        AppIcon::Manifest => (
-            "bytes://onset-icons/bootstrap/files.svg",
-            include_bytes!("../../assets/icons/bootstrap/files.svg"),
-        ),
-        AppIcon::Report => (
-            "bytes://onset-icons/bootstrap/file-earmark-text.svg",
-            include_bytes!("../../assets/icons/bootstrap/file-earmark-text.svg"),
         ),
         AppIcon::Lock => (
             "bytes://onset-icons/bootstrap/lock.svg",
@@ -90,13 +60,13 @@ fn svg_asset(icon: AppIcon) -> (&'static str, &'static [u8]) {
             "bytes://onset-icons/bootstrap/sliders.svg",
             include_bytes!("../../assets/icons/bootstrap/sliders.svg"),
         ),
+        AppIcon::ShieldCheck => (
+            "bytes://onset-icons/bootstrap/shield-check.svg",
+            include_bytes!("../../assets/icons/bootstrap/shield-check.svg"),
+        ),
         AppIcon::Calendar => (
             "bytes://onset-icons/bootstrap/calendar.svg",
             include_bytes!("../../assets/icons/bootstrap/calendar.svg"),
-        ),
-        AppIcon::Plus => (
-            "bytes://onset-icons/bootstrap/plus-circle.svg",
-            include_bytes!("../../assets/icons/bootstrap/plus-circle.svg"),
         ),
     }
 }

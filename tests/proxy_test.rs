@@ -304,7 +304,7 @@ fn manifest_rows(path: &Path) -> Vec<std::collections::HashMap<String, String>> 
         .collect()
 }
 
-/// R7 (SDD_SUBIDAS_PROXIES_JORNADAS): 2026-09-21, an AiM SmartyCam clip with no
+/// 2026-09-21, an AiM SmartyCam clip with no
 /// `moov` atom (recording cut off) aborted the whole ONBOARD_002 roll. A clip
 /// that cannot be read is an error row; the rest of the roll gets its proxies,
 /// and nothing half-written is left to be mistaken for a finished proxy.

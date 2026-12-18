@@ -121,13 +121,16 @@ pub(crate) fn hold_button(
     ink: Color32,
     min_width: f32,
 ) -> bool {
-    let font = egui::FontId::new(13.0, weight_family(WEIGHT_BOLD));
+    // El hold es un control de seguridad: tamaño y peso fijos (48px, 15/600),
+    // como el héroe — no hay variante pequeña que se pueda colar.
+    let font = egui::FontId::new(TYPE_BODY, weight_family(WEIGHT_SEMIBOLD));
+    let height = HERO_H;
     let text_width = ui
         .painter()
         .layout_no_wrap(label.to_string(), font.clone(), ink)
         .size()
         .x;
-    let size = egui::vec2((text_width + 28.0).max(min_width), BUTTON_H);
+    let size = egui::vec2((text_width + 28.0).max(min_width), height);
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let id = ui.id().with(id);
     // Not `Sense::click`: egui drops a press as "too long for a click" after
