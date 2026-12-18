@@ -175,7 +175,6 @@ fn day_sync_prep_generates_csv_report_and_xml_for_primary_and_backup() {
             .all(|r| r[col("path")].contains("01_PRODUCTION")));
 
         let xml_text = fs::read_to_string(&xml_path).unwrap();
-        assert!(xml_text.contains(&root.to_string_lossy().to_string()));
         assert!(xml_text.contains("<!DOCTYPE xmeml>"));
         let doc = roxmltree::Document::parse_with_options(
             &xml_text,
@@ -185,6 +184,17 @@ fn day_sync_prep_generates_csv_report_and_xml_for_primary_and_backup() {
             },
         )
         .unwrap();
+        let urls: Vec<_> = doc
+            .descendants()
+            .filter(|n| n.has_tag_name("pathurl"))
+            .filter_map(|n| n.text())
+            .collect();
+        for row in &rows {
+            let path = Path::new(&row[col("path")]);
+            assert!(path.starts_with(root));
+            let uri = onset_offload::common::path_uri(path);
+            assert!(urls.contains(&uri.as_str()), "missing media URI {uri}");
+        }
         let video = doc.descendants().find(|n| n.has_tag_name("video")).unwrap();
         let video_tracks: Vec<_> = video
             .children()
@@ -315,16 +325,12 @@ fn build_plan_resolves_auto_roll_and_dual_output_dirs() {
     let roles: Vec<&str> = roots.iter().map(|r| r["role"].as_str().unwrap()).collect();
     assert_eq!(roles, ["primary", "backup"]);
     for root in roots {
-        assert!(root["roll_dir"]
-            .as_str()
-            .unwrap()
-            .ends_with(&format!("01_PRODUCTION/{shootday}/Camera_Media/A_CAM_A002")));
+        assert!(Path::new(root["roll_dir"].as_str().unwrap())
+            .ends_with(format!("01_PRODUCTION/{shootday}/Camera_Media/A_CAM_A002")));
         assert_eq!(root["exists"], true);
     }
-    assert!(roots[0]["sync_dir"]
-        .as_str()
-        .unwrap()
-        .ends_with(&format!("02_DAILIES/{shootday}/SYNC")));
+    assert!(Path::new(roots[0]["sync_dir"].as_str().unwrap())
+        .ends_with(format!("02_DAILIES/{shootday}/SYNC")));
 }
 
 #[test]
@@ -354,9 +360,7 @@ fn build_plan_flags_unmounted_root_and_keeps_explicit_sound_roll() {
     assert_eq!(roots.len(), 1);
     assert_eq!(roots[0]["role"], "primary");
     assert_eq!(roots[0]["exists"], false);
-    assert!(roots[0]["roll_dir"]
-        .as_str()
-        .unwrap()
+    assert!(Path::new(roots[0]["roll_dir"].as_str().unwrap())
         .ends_with("01_PRODUCTION/20260608_EP101_Day01_MU/Sound_Media/S007"));
 }
 
@@ -469,9 +473,9 @@ fn build_plan_reports_fstype_and_largest_file_fit_per_root() {
 
     assert_eq!(plan["largest_file_bytes"].as_u64(), Some(8192));
     assert!(plan["largest_file_gb"].as_f64().is_some());
-    let r0 = &plan["roots"][0];
     #[cfg(target_os = "macos")]
     {
+        let r0 = &plan["roots"][0];
         assert!(
             r0["fstype"].as_str().is_some_and(|s| !s.is_empty()),
             "fstype missing: {r0}"

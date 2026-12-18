@@ -626,10 +626,26 @@ pub fn path_uri(path: &Path) -> String {
         .add(b'[')
         .add(b']');
     let absolute = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    format!(
-        "file://{}",
-        utf8_percent_encode(&absolute.to_string_lossy(), FRAGMENT)
-    )
+    let raw = absolute.to_string_lossy();
+    #[cfg(windows)]
+    let raw = windows_uri_path(&raw);
+    format!("file://{}", utf8_percent_encode(&raw, FRAGMENT))
+}
+
+// canonicalize returns extended-length drive or UNC paths on Windows.
+#[cfg(any(windows, test))]
+fn windows_uri_path(path: &str) -> String {
+    let path = path.replace('\\', "/");
+    if let Some(share) = path.strip_prefix("//?/UNC/") {
+        return share.to_owned();
+    }
+    if let Some(drive) = path.strip_prefix("//?/") {
+        return format!("/{drive}");
+    }
+    if let Some(share) = path.strip_prefix("//") {
+        return share.to_owned();
+    }
+    format!("/{path}")
 }
 
 /// Parse "num/den" or plain float strings.
@@ -667,6 +683,16 @@ pub fn seconds_text(seconds: Option<f64>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_uri_paths_preserve_drive_and_share() {
+        for path in [r"C:\card\clip.mov", r"\\?\C:\card\clip.mov"] {
+            assert_eq!(windows_uri_path(path), "/C:/card/clip.mov");
+        }
+        for path in [r"\\server\card\clip.mov", r"\\?\UNC\server\card\clip.mov"] {
+            assert_eq!(windows_uri_path(path), "server/card/clip.mov");
+        }
+    }
 
     #[test]
     fn safe_token_strips_accents_and_collapses() {
