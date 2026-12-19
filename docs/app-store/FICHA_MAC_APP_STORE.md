@@ -44,16 +44,36 @@ Estado a 2026-12-19. Nada de esto está publicado en App Store Connect. Los text
 > Copia tu material de cámara a uno o dos discos y comprueba cada archivo antes de devolver la tarjeta. Gratis, sin cuenta y con funcionamiento sin conexión.
 
 **Descripción**
-> Copia el material de cámara en uno o dos discos y comprueba los archivos antes de entregar la tarjeta.
+> Onset Offload copia el material de cámara y comprueba cada archivo antes de que entregues la tarjeta. Pensada para DIT, rodajes y postproducción.
 >
-> Elige la tarjeta, asigna los discos y revisa cómo quedarán las carpetas de la jornada. Onset Offload verifica cada destino y genera informes para que el equipo pueda revisar el resultado.
+> Qué hace:
 >
-> Si interrumpes una copia, Onset comprueba los datos parciales antes de continuar. Tú decides cuándo se puede reutilizar la tarjeta. La aplicación nunca la formatea.
+> • Copia a uno o dos discos (principal y de seguridad) y verifica cada archivo.
+>
+> • Genera manifiestos ASC MHL para comprobar la copia más adelante.
+>
+> • Crea proxies de edición en ProRes y de revisión.
+>
+> • Genera un informe PDF de la cámara y metadatos para el montaje.
+>
+> • Organiza las carpetas por jornada, episodio, unidad y cámara, con numeración automática de rolls. Puedes guardar un preset por proyecto.
+>
+> • Modo sonido, con rolls S### para grabadoras.
+>
+> • Muestra un plan de copia antes de empezar: espacio, carpetas y rutas.
+>
+> • Si interrumpes una copia, comprueba los datos parciales antes de continuar.
+>
+> • Transcripción de sonido opcional, sin conexión una vez descargado el modelo.
+>
+> • Aviso por webhook al terminar, desactivado por defecto.
+>
+> No formatea tarjetas. La liberación de la tarjeta es una decisión manual del DIT. No recoge datos, no necesita cuenta y funciona sin conexión.
 
 **Palabras clave** (73 de 100)
 > DIT,cámara,rodaje,tarjeta,copia,verificación,vídeo,disco,checksum,dailies
 
-Comprobado contra el código: el destino es «una o dos raíces de destino» (`rust/src/offload.rs`). No hay ninguna orden de formateo en el código (`diskutil erase`, `mkfs`, `format`), así que «nunca la formatea» se sostiene.
+Comprobado contra el código: el destino es «una o dos raíces de destino» (`rust/src/offload.rs`). No hay ninguna orden de formateo en el código (`diskutil erase`, `mkfs`, `format`), así que «No formatea tarjetas» se sostiene.
 
 ## English
 
@@ -64,11 +84,31 @@ Comprobado contra el código: el destino es «una o dos raíces de destino» (`r
 > Copy camera media to one or two drives and verify every file before you hand the card back. Free, no account needed, works offline.
 
 **Description**
-> Copy camera media to one or two drives and verify the files before handing the card back.
+> Onset Offload copies camera media and verifies every file before you hand the card back. Built for DITs, shoots and post-production.
 >
-> Choose a card, select your drives and preview the folder layout for the shoot day. Onset Offload checks each destination and creates reports for your team to review.
+> What it does:
 >
-> If you interrupt a copy, Onset checks the partial files before resuming. You decide when a card can be reused. The app never formats it.
+> • Copies to one or two drives (main and backup) and verifies every file.
+>
+> • Creates ASC MHL manifests to check the copy later.
+>
+> • Creates ProRes editing proxies and review proxies.
+>
+> • Creates a PDF camera report and metadata for the edit.
+>
+> • Organises folders by shoot day, episode, unit and camera, with automatic roll numbering. You can save a preset per project.
+>
+> • Sound mode, with S### rolls for field recorders.
+>
+> • Shows a copy plan before you start: space, folders and paths.
+>
+> • If you interrupt a copy, it checks the partial data before continuing.
+>
+> • Optional speech transcription, offline once the model is downloaded.
+>
+> • Optional webhook notification when a job ends, off by default.
+>
+> It never formats cards. Releasing a card is a manual decision for the DIT. It collects no data, needs no account and works offline.
 
 **Keywords** (72 of 100)
 > DIT,camera,card,backup,offload,verification,video,media,checksum,dailies
