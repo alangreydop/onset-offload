@@ -2,6 +2,9 @@
 
 ## 0.1.8
 
+- [Download the free, signed and notarized macOS installer](https://github.com/alangreydop/onset-offload/releases/tag/v0.1.8) for Apple Silicon. The speech model is optional.
+- Move resume verification buffers off the stack. On Windows, preserve existing evidence and completed files, recover locks from exited processes and encode media paths correctly in sync XML.
+
 - Read ahead one block on large files and reuse buffers. Process up to four independent clips or twelve small files in each batch.
 - Verify rolls on both destinations in parallel. Check the entire card inventory against the recorded names before hashing so an incomplete roll can be rejected immediately. A successful match still requires every digest on every drive.
 

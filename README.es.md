@@ -4,6 +4,8 @@
 
 # Onset Offload
 
+[**Descargar Onset Offload 0.1.8 para Mac**](https://github.com/alangreydop/onset-offload/releases/download/v0.1.8/Onset-Offload-0.1.8.dmg) · Apple Silicon · macOS 12 o posterior · [SHA-256 y notas](https://github.com/alangreydop/onset-offload/releases/tag/v0.1.8)
+
 **Onset Offload está hecho para profesionales del audiovisual.** Existe para mejorar el trabajo del DIT en producciones de cualquier tamaño, y para que todo el equipo pueda entregar una tarjeta con seguridad y tranquilidad.
 
 Hasta que alguien la copia, la tarjeta de cámara es la única copia del trabajo del día. Onset Offload la copia a dos discos, comprueba que las dos copias coinciden con la tarjeta y deja preparada la documentación que necesita montaje.
@@ -33,7 +35,7 @@ Un documental de dos personas y una serie con varias cámaras tienen el mismo pr
 | **Informe de cámara** | HTML y PDF, con tres fotogramas por clip, código de tiempo, códec, resolución y audio. |
 | **Archivos para montaje** | Metadatos CSV y ALE para Resolve y Avid, archivos AMF de ACES y un XML de FCP7 para sincronizar la jornada. |
 | **Proxies** | ProRes para montaje o H.264 para revisión, con LUT y datos sobreimpresos opcionales. |
-| **Transcripción del sonido** | En tu propio ordenador, con whisper.cpp, si lo tienes instalado. |
+| **Transcripción del sonido** | En tu Mac con Whisper y un modelo de voz local. |
 
 ![Informe de cámara hecho con cuatro clips de prueba generados](docs/images/report.png)
 
@@ -46,6 +48,16 @@ Un documental de dos personas y una serie con varias cámaras tienen el mismo pr
 - **El programa nunca vacía una tarjeta.** No tiene ninguna orden para formatearla ni borrarla. La lista de liberación la firma una persona.
 
 ## Instalación
+
+Abre el DMG y arrastra **Onset-Offload** a **Aplicaciones**. La aplicación está firmada con Developer ID y notarizada por Apple. Incluye FFmpeg, FFprobe, Whisper y ncc-cli.
+
+Para transcribir sin conexión, abre Terminal y ejecuta este comando una sola vez mientras tengas internet. Descarga el modelo de voz opcional (1,62 GB) en tu cuenta de usuario.
+
+```bash
+/Applications/Onset-Offload.app/Contents/MacOS/onset-offload workflow transcribe-sound --download-model large-v3-turbo
+```
+
+### Compilar desde el código fuente
 
 Necesitas [Rust](https://rustup.rs) y [FFmpeg](https://ffmpeg.org).
 
@@ -98,14 +110,14 @@ La aplicación está en español y en inglés. El español es el idioma por defe
 Versión 0.1.8. El desarrollo empezó antes que este repositorio; el historial anterior es privado porque nombra producciones reales. Consulta los [cambios](CHANGELOG.md) (en inglés).
 
 - El autor usa la aplicación en rodajes reales. **El motor de copia se ha reescrito para esta versión pública y todavía no ha estado en un rodaje.** Hasta entonces, ten una segunda forma de comprobar tus copias.
-- Está desarrollada y probada en macOS. Hay código para Windows y Linux, pero esta versión no se ha probado ahí.
+- El instalador es para Mac con Apple Silicon. Windows y Linux superaron las pruebas automatizadas. Sus paquetes de CI no incluyen las herramientas multimedia.
 - La detección de tarjetas conoce las carpetas de Sony, Canon, Panasonic, RED, ARRI, Blackmagic, DJI y GoPro. Las pruebas usan estructuras recreadas, no tarjetas reales.
 - El archivo ASC MHL es una sola lista. No guarda la cadena de generaciones y no se ha comprobado con la herramienta oficial de la ASC.
 
 ## Próximos pasos
 
 1. Historial ASC MHL completo, comprobado con la herramienta oficial.
-2. Versiones probadas para Windows y Linux, y una aplicación firmada para macOS.
+2. Instaladores completos para Windows y Linux.
 3. Listados reales de carpetas de más cámaras.
 4. Todos los mensajes en inglés.
 

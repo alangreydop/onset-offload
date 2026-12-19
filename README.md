@@ -4,6 +4,8 @@
 
 # Onset Offload
 
+[**Download Onset Offload 0.1.8 for Mac**](https://github.com/alangreydop/onset-offload/releases/download/v0.1.8/Onset-Offload-0.1.8.dmg) · Apple Silicon · macOS 12 or later · [SHA-256 and release notes](https://github.com/alangreydop/onset-offload/releases/tag/v0.1.8)
+
 **Onset Offload is made for audiovisual professionals.** It exists to make the DIT's job better, on productions of any size, so that everyone on set can hand over a card safely and with peace of mind.
 
 Until somebody copies it, the camera card is the only copy of the day's work. Onset Offload copies it to two drives, checks that both copies match the card, and leaves the paperwork the edit needs.
@@ -33,7 +35,7 @@ A two-person documentary and a series with several cameras have the same problem
 | **A camera report** | HTML and PDF, with three stills per clip, timecode, codec, resolution and audio. |
 | **Files for the edit** | CSV and ALE metadata for Resolve and Avid, ACES AMF files, and an FCP7 XML for syncing the day. |
 | **Proxies** | Editorial ProRes or review H.264, with an optional LUT and burn-ins. |
-| **Sound transcripts** | Local, through whisper.cpp, if you have it installed. |
+| **Sound transcripts** | On your Mac with Whisper and a local speech model. |
 
 ![Camera report made from four generated test clips](docs/images/report.png)
 
@@ -46,6 +48,16 @@ A two-person documentary and a series with several cameras have the same problem
 - **The software never clears a card.** It has no command to format or erase one. A person signs the release checklist.
 
 ## Install
+
+Open the DMG and drag **Onset-Offload** to **Applications**. The app is signed with Developer ID and notarized by Apple. It includes FFmpeg, FFprobe, Whisper and ncc-cli.
+
+For offline transcription, run this command once in Terminal while online. It downloads the optional speech model (1.62 GB) to your user account.
+
+```bash
+/Applications/Onset-Offload.app/Contents/MacOS/onset-offload workflow transcribe-sound --download-model large-v3-turbo
+```
+
+### Build from source
 
 You need [Rust](https://rustup.rs) and [FFmpeg](https://ffmpeg.org).
 
@@ -98,14 +110,14 @@ The app speaks Spanish and English. Spanish is the default, and some terminal me
 Version 0.1.8. Development started before this repository; the earlier history stays private because it names real productions. See the [changelog](CHANGELOG.md).
 
 - The author uses the app on real shoots. **The copy engine was rewritten for this public release and has not been on a shoot yet.** Until it has, keep a second way of checking your copies.
-- Developed and tested on macOS. There is code for Windows and Linux, but this release has not been tested there.
+- The installer is for Apple Silicon Macs. Windows and Linux passed automated tests. Their CI packages omit media helpers.
 - Card detection knows the folder layouts of Sony, Canon, Panasonic, RED, ARRI, Blackmagic, DJI and GoPro. The tests use recreated layouts, not real cards.
 - The ASC MHL file is a single hashlist. It does not keep the chain of generations, and it has not been checked against the official ASC tool.
 
 ## What comes next
 
 1. Full ASC MHL history, checked against the official tool.
-2. Tested builds for Windows and Linux, and a signed macOS app.
+2. Full installers for Windows and Linux.
 3. Real folder listings from more cameras. [You can help with this](CONTRIBUTING.md#send-a-card-layout) without writing code.
 4. Every message in English.
 
